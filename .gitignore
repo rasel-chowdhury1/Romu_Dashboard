@@ -43,3 +43,16 @@ next-env.d.ts
 .vercel
 
 .vercel
+
+# Added for Claude Code / build hygiene
+node_modules/
+dist/
+build/
+.next/
+.expo/
+coverage/
+logs/
+*.log
+.env.*
+!.env.example
+*.class
