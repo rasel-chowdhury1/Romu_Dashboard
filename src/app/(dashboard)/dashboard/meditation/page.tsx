@@ -10,11 +10,14 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  MoreHorizontal,
   Check,
+  Pencil,
   RotateCw,
+  Trash2,
 } from "lucide-react";
 import { CategoryBadge } from "@/components/romu/category-badge";
+import { ConfirmDeleteDialog } from "@/components/romu/confirm-delete-dialog";
+import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { PlacementBadge } from "@/components/romu/placement-badge";
 import { BulkActionBar } from "@/components/romu/bulk-action-bar";
@@ -338,14 +341,41 @@ function PracticeListPage() {
     </td>
   );
 
-  const rowActions = (
+  // ---- Row "⋯" menu: Edit, Delete (P5, same confirmation as bulk delete) ----
+  const [rowDelete, setRowDelete] = useState<{ id: string; title: string } | null>(null);
+  const [rowDeleting, setRowDeleting] = useState(false);
+
+  const runRowDelete = async () => {
+    if (!rowDelete || rowDeleting) return;
+    setRowDeleting(true);
+    try {
+      await practicesApi.remove(rowDelete.id);
+      toast.success(`Deleted “${rowDelete.title}”`);
+    } catch (err) {
+      toastApiError(err); // 404: already deleted; the refetch drops the row
+    } finally {
+      if (selectedIds.includes(rowDelete.id)) setSelectedIds(selectedIds.filter((x) => x !== rowDelete.id));
+      setRowDelete(null);
+      setRowDeleting(false);
+      list.refetch();
+    }
+  };
+
+  const rowActions = (row: { id: string; title: string; type: PracticeType }) => (
     <td className="py-3.5 px-4 text-right whitespace-nowrap">
-      <button
-        type="button"
-        className="p-1 rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
-      >
-        <MoreHorizontal className="size-4" />
-      </button>
+      <DropdownMenu
+        disabled={!!bulkBusy || rowDeleting}
+        triggerClassName="ml-auto size-7 text-stone-400 hover:text-stone-700 hover:bg-stone-100 cursor-pointer"
+        items={[
+          { label: "Edit", icon: Pencil, onClick: () => router.push(`/dashboard/${row.type}/edit/${row.id}`) },
+          {
+            label: "Delete",
+            icon: Trash2,
+            variant: "destructive",
+            onClick: () => setRowDelete({ id: row.id, title: row.title }),
+          },
+        ]}
+      />
     </td>
   );
 
@@ -396,11 +426,11 @@ function PracticeListPage() {
           </p>
         </div>
 
-        {/* Top Right Action Button (create flow comes with P2–P5) */}
+        {/* Top Right Action Button (breathing create comes with its own session) */}
         <div>
           {tab === "meditation" ? (
             <Link
-              href="/dashboard/meditation/edit/1"
+              href="/dashboard/meditation/new"
               className="inline-flex items-center gap-1.5 bg-[#22201E] text-white px-4 py-2 rounded-full text-xs font-medium hover:bg-[#33302C] transition-colors shadow-2xs cursor-pointer"
             >
               <Plus className="size-3.5" />
@@ -534,11 +564,21 @@ function PracticeListPage() {
         onClear={() => setSelectedIds([])}
       />
       {confirmDelete && (
-        <ConfirmBulkDelete
-          count={selectedIds.length}
+        <ConfirmDeleteDialog
+          title={`Delete ${plural(selectedIds.length, "practice", "practices")}?`}
+          description={`${selectedIds.length === 1 ? "It" : "They"}'ll be removed from the app and the Studio. This can't be undone here.`}
           busy={bulkBusy === "delete"}
           onCancel={() => setConfirmFor(null)}
           onConfirm={() => void runBulk("delete")}
+        />
+      )}
+      {rowDelete && (
+        <ConfirmDeleteDialog
+          title={`Delete “${rowDelete.title}”?`}
+          description="It'll be removed from the app and the Studio. This can't be undone here."
+          busy={rowDeleting}
+          onCancel={() => setRowDelete(null)}
+          onConfirm={() => void runRowDelete()}
         />
       )}
 
@@ -651,7 +691,7 @@ function PracticeListPage() {
                       {statusCell(row)}
                       {placementCell(row)}
                       {updatedCell(row)}
-                      {rowActions}
+                      {rowActions(row)}
                     </tr>
                   ))}
 
@@ -701,7 +741,7 @@ function PracticeListPage() {
                       {statusCell(row)}
                       {placementCell(row)}
                       {updatedCell(row)}
-                      {rowActions}
+                      {rowActions(row)}
                     </tr>
                   ))}
               </tbody>
@@ -812,72 +852,6 @@ function CoverTile({ id, url }: { id: string; url: string | null }) {
     );
   }
   return <div className="size-9 rounded-lg shrink-0 shadow-2xs" style={{ background: fallbackGradient(id) }} />;
-}
-
-// Bulk delete is a soft delete with no restore in the Studio, so it asks first.
-function ConfirmBulkDelete({
-  count,
-  busy,
-  onCancel,
-  onConfirm,
-}: {
-  count: number;
-  busy: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) onCancel();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [busy, onCancel]);
-
-  return (
-    <div
-      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs flex items-center justify-center p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) onCancel();
-      }}
-    >
-      <div
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="bulk-delete-title"
-        aria-describedby="bulk-delete-desc"
-        className="bg-white rounded-2xl border border-[#EAE5DD] shadow-xl w-full max-w-sm p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150"
-      >
-        <div>
-          <h2 id="bulk-delete-title" className="text-lg font-bold text-stone-900 leading-tight">
-            Delete {plural(count, "practice", "practices")}?
-          </h2>
-          <p id="bulk-delete-desc" className="text-xs text-stone-500 mt-1.5 leading-relaxed">
-            {count === 1 ? "It" : "They"}&apos;ll be removed from the app and the Studio. This can&apos;t be undone here.
-          </p>
-        </div>
-        <div className="pt-3 border-t border-[#F0ECE5] flex items-center justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={busy}
-            autoFocus
-            className="px-4 py-2 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            disabled={busy}
-            className="px-5 py-2 rounded-full bg-[#E56B55] text-white text-xs font-semibold hover:bg-[#d65c47] transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {busy ? "Deleting…" : "Delete"}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 // Uploaded icon, or the default concentric-rings glyph.

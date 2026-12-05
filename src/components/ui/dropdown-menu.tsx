@@ -69,9 +69,9 @@ export function DropdownMenu({
         aria-label="Open actions menu"
         className={cn(
           "flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors",
-          "hover:bg-white/5 hover:text-foreground",
+          "hover:bg-black/5 hover:text-foreground",
           "disabled:pointer-events-none disabled:opacity-50",
-          open && "bg-white/5 text-foreground",
+          open && "bg-black/5 text-foreground",
           triggerClassName
         )}
       >
@@ -98,7 +98,7 @@ export function DropdownMenu({
                   }}
                   className={cn(
                     "flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-sm transition-colors",
-                    "text-popover-foreground hover:bg-white/5",
+                    "text-popover-foreground hover:bg-black/5 cursor-pointer",
                     item.variant === "destructive" && "text-status-failed hover:bg-status-failed/10",
                     "disabled:pointer-events-none disabled:opacity-50"
                   )}

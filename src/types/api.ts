@@ -174,3 +174,65 @@ export interface BulkResult {
   updated: string[];
   skipped: { id: string; reason: BulkSkipReason }[];
 }
+
+// GET /admin/practices/:id (P2), and the `practice` in a P3/P4 response.
+export interface PracticeAudio {
+  fileName: string | null;
+  sizeBytes: number | null;
+  codec: string | null;
+  bitrateKbps: number | null;
+  durationSeconds: number | null;
+  previewUrl: string | null; // signed, expires after 15 minutes
+}
+
+export type MeditationStyle = "guided" | "unguided";
+
+export interface StudioMeditationDetail {
+  categoryId: string | null;
+  category: { id: string; name: string; slug: string } | null;
+  narratorName: string | null;
+  style: MeditationStyle;
+  coverUrl: string | null;
+  audio: PracticeAudio | null;
+}
+
+export interface StudioPracticeDetail {
+  id: string;
+  type: PracticeType;
+  title: string;
+  description: string;
+  status: PracticeStatus;
+  isFeatured: boolean;
+  isRecommended: boolean;
+  placement: PracticePlacement;
+  playCount: number;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  meditation: StudioMeditationDetail | null;
+  breathing: unknown; // typed with the breathing edit page
+}
+
+// title 1–60, description ≤ 240, narratorName ≤ 100 (server limits, trimmed).
+// A meditation can't be published without audio and a cover (400).
+export interface MeditationUpdateInput {
+  title?: string;
+  description?: string;
+  narratorName?: string;
+  categoryId?: string;
+  status?: PracticeStatus;
+  isFeatured?: boolean;
+  isRecommended?: boolean;
+}
+
+export interface MeditationCreateInput extends MeditationUpdateInput {
+  type: "meditation";
+  title: string;
+  categoryId: string;
+}
+
+// P3 / P4. `replacedFeatured` is the practice that lost Featured to this one.
+export interface PracticeWriteResult {
+  practice: StudioPracticeDetail;
+  replacedFeatured: { id: string; title: string } | null;
+}
