@@ -1,25 +1,35 @@
 import React from "react";
 import Link from "next/link";
-import { ChevronRight, MoreHorizontal } from "lucide-react";
-import { INITIAL_MEDITATIONS, MeditationItem } from "@/lib/romu-data";
+import { ChevronRight } from "lucide-react";
 import { CategoryBadge } from "./category-badge";
-import { StatusBadge } from "@/components/ui/status-badge";
 import { PlacementBadge } from "./placement-badge";
+import { BreathingIconTile, CoverTile } from "./practice-tiles";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { errorMessage } from "@/lib/api/errors";
+import { formatRelativeTime } from "@/lib/format-relative-time";
+import { formatDuration, placementLabel } from "@/lib/practice-format";
+import type { StudioPracticeRow } from "@/types/api";
 
-export function RecentlyUpdatedTable() {
-  const rows = INITIAL_MEDITATIONS.slice(0, 6);
+export const RECENT_ROWS = 6;
 
+interface Props {
+  rows: StudioPracticeRow[] | undefined; // newest update first, both types
+  error: unknown;
+  onRetry: () => void;
+}
+
+const editHref = (row: StudioPracticeRow) => `/dashboard/${row.type}/edit/${row.id}`;
+
+// Interim (B7): the latest edited practices from the practice list (P1).
+// The design's activity notes ("Cover replaced", "Published", …) need the
+// audit-log API (Phase 4, M2) and aren't shown until then.
+export function RecentlyUpdatedTable({ rows, error, onRetry }: Props) {
   return (
     <div className="bg-white rounded-2xl border border-[#EAE5DD] shadow-2xs overflow-hidden">
-      {/* Table Header */}
       <div className="p-5 flex items-center justify-between border-b border-[#F0ECE5]">
         <div>
-          <h2 className="text-base font-bold text-stone-900 leading-tight">
-            Recently updated
-          </h2>
-          <p className="text-xs text-stone-400 mt-0.5">
-            The last changes made to the library
-          </p>
+          <h2 className="text-base font-bold text-stone-900 leading-tight">Recently updated</h2>
+          <p className="text-xs text-stone-400 mt-0.5">The last changes made to the library</p>
         </div>
 
         <Link
@@ -31,93 +41,116 @@ export function RecentlyUpdatedTable() {
         </Link>
       </div>
 
-      {/* Table Grid / List */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <thead>
-            <tr className="border-b border-[#F0ECE5] text-[11px] font-semibold tracking-wider text-stone-400 uppercase bg-[#FAF8F5]/50">
-              <th className="py-3 px-5 font-semibold">MEDITATION</th>
-              <th className="py-3 px-4 font-semibold">CATEGORY</th>
-              <th className="py-3 px-4 font-semibold">DURATION</th>
-              <th className="py-3 px-4 font-semibold">STATUS</th>
-              <th className="py-3 px-4 font-semibold">PLACEMENT</th>
-              <th className="py-3 px-4 font-semibold">UPDATED</th>
-              <th className="py-3 px-5 text-right font-semibold"></th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#F3EFE9]">
-            {rows.map((row) => (
-              <tr
-                key={row.id}
-                className="hover:bg-[#FAF8F5]/80 transition-colors group"
-              >
-                {/* 1. Meditation info */}
-                <td className="py-3.5 px-5">
-                  <div className="flex items-center gap-3">
-                    <div
-                      className="size-9 rounded-lg shrink-0 shadow-2xs"
-                      style={{
-                        background: `linear-gradient(135deg, ${row.gradient.from}, ${row.gradient.to})`,
-                      }}
-                    />
-                    <div>
-                      <Link
-                        href={`/dashboard/meditation/edit/${row.id}`}
-                        className="font-semibold text-stone-900 hover:text-[#D4704B] transition-colors leading-tight line-clamp-1 cursor-pointer"
-                      >
-                        {row.title}
-                      </Link>
-                      <p className="text-xs text-stone-400 mt-0.5">
-                        {row.author} <span className="mx-1">·</span>{" "}
-                        {row.actionNote}
-                      </p>
-                    </div>
-                  </div>
-                </td>
-
-                {/* 2. Category */}
-                <td className="py-3.5 px-4 whitespace-nowrap">
-                  <CategoryBadge category={row.category} />
-                </td>
-
-                {/* 3. Duration */}
-                <td className="py-3.5 px-4 whitespace-nowrap text-stone-600 text-xs font-mono">
-                  {row.duration}
-                </td>
-
-                {/* 4. Status */}
-                <td className="py-3.5 px-4 whitespace-nowrap">
-                  <StatusBadge status={row.status}>
-                    {row.status === "published" ? "Published" : "Draft"}
-                  </StatusBadge>
-                </td>
-
-                {/* 5. Placement */}
-                <td className="py-3.5 px-4 whitespace-nowrap">
-                  <PlacementBadge placement={row.placement} />
-                </td>
-
-                {/* 6. Updated */}
-                <td className="py-3.5 px-4 whitespace-nowrap text-xs text-stone-400">
-                  {row.updated}
-                </td>
-
-                {/* 7. Row Actions */}
-                <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                  <button
-                    type="button"
-                    className="p-1 rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
-                    aria-label="Actions"
-                  >
-                    <MoreHorizontal className="size-4" />
-                  </button>
-                </td>
+      {!rows && error ? (
+        <div className="p-10 text-center space-y-2">
+          <p className="text-sm text-stone-600">{errorMessage(error, "Couldn't load the recent changes.")}</p>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="text-xs font-semibold text-[#D4704B] hover:text-[#b85b37] cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      ) : rows && rows.length === 0 ? (
+        <div className="p-10 text-center space-y-2">
+          <p className="text-sm text-stone-600">No practices yet.</p>
+          <Link href="/dashboard/meditation/new" className="text-xs font-semibold text-[#D4704B] hover:text-[#b85b37]">
+            New meditation
+          </Link>
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-[#F0ECE5] text-[11px] font-semibold tracking-wider text-stone-400 uppercase bg-[#FAF8F5]/50">
+                <th className="py-3 px-5 font-semibold">PRACTICE</th>
+                <th className="py-3 px-4 font-semibold">CATEGORY</th>
+                <th className="py-3 px-4 font-semibold">DURATION</th>
+                <th className="py-3 px-4 font-semibold">STATUS</th>
+                <th className="py-3 px-4 font-semibold">PLACEMENT</th>
+                <th className="py-3 px-5 font-semibold">UPDATED</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-[#F3EFE9]" aria-busy={!rows}>
+              {rows
+                ? rows.map((row) => (
+                    <tr key={row.id} className="hover:bg-[#FAF8F5]/80 transition-colors group">
+                      <td className="py-3.5 px-5">
+                        <div className="flex items-center gap-3">
+                          {row.type === "meditation" ? (
+                            <CoverTile key={row.coverUrl ?? "none"} id={row.id} url={row.coverUrl} />
+                          ) : (
+                            <BreathingIconTile key={row.iconUrl ?? "none"} id={row.id} url={row.iconUrl} />
+                          )}
+                          <div className="min-w-0">
+                            <Link
+                              href={editHref(row)}
+                              className="font-semibold text-stone-900 hover:text-[#D4704B] transition-colors leading-tight line-clamp-1 cursor-pointer"
+                            >
+                              {row.title}
+                            </Link>
+                            <p className="text-xs text-stone-400 mt-0.5 line-clamp-1">
+                              {(row.type === "meditation" ? row.narratorName : row.subtitle) || "—"}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        {row.type === "meditation" ? (
+                          row.category ? (
+                            <CategoryBadge category={row.category.name} />
+                          ) : (
+                            <span className="text-stone-400">—</span>
+                          )
+                        ) : (
+                          <CategoryBadge category="Breathing" />
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap text-stone-600 text-xs font-mono">
+                        {row.type === "meditation" ? formatDuration(row.durationSeconds) : (row.pattern?.text ?? "—")}
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <StatusBadge status={row.status}>{row.status === "published" ? "Published" : "Draft"}</StatusBadge>
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <PlacementBadge placement={placementLabel(row.placement)} />
+                      </td>
+
+                      <td
+                        className="py-3.5 px-5 whitespace-nowrap text-xs text-stone-400"
+                        title={new Date(row.updatedAt).toLocaleString()}
+                      >
+                        {formatRelativeTime(row.updatedAt)}
+                      </td>
+                    </tr>
+                  ))
+                : Array.from({ length: RECENT_ROWS }, (_, i) => (
+                    <tr key={i}>
+                      <td className="py-3.5 px-5">
+                        <div className="flex items-center gap-3">
+                          <div className="size-9 rounded-lg bg-stone-100 animate-pulse shrink-0" />
+                          <div className="space-y-1.5">
+                            <div className="h-3 w-40 rounded bg-stone-100 animate-pulse" />
+                            <div className="h-2.5 w-24 rounded bg-stone-100 animate-pulse" />
+                          </div>
+                        </div>
+                      </td>
+                      {[20, 12, 16, 20, 16].map((w, j) => (
+                        <td key={j} className="py-3.5 px-4">
+                          <div className="h-3 rounded bg-stone-100 animate-pulse" style={{ width: `${w * 4}px` }} />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
-

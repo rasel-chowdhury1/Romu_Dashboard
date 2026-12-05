@@ -21,6 +21,7 @@ import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { PlacementBadge } from "@/components/romu/placement-badge";
 import { BulkActionBar } from "@/components/romu/bulk-action-bar";
+import { BreathingIconTile, CoverTile } from "@/components/romu/practice-tiles";
 import { LoadingScreen } from "@/components/layout/loading-screen";
 import { useApiQuery } from "@/hooks/use-api-query";
 import { categoriesApi } from "@/lib/api/categories";
@@ -28,8 +29,6 @@ import { practicesApi } from "@/lib/api/practices";
 import { errorMessage, toastApiError } from "@/lib/api/errors";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import {
-  fallbackGradient,
-  fallbackIconTheme,
   formatDuration,
   formatSessionLengths,
   placementLabel,
@@ -831,56 +830,6 @@ function PracticeListPage() {
           </div>
         )}
       </div>
-    </div>
-  );
-}
-
-// Cover image, or the design's gradient tile when there's none (or it fails to load).
-function CoverTile({ id, url }: { id: string; url: string | null }) {
-  const [failed, setFailed] = useState(false);
-  if (url && !failed) {
-    return (
-      // Media storage URL (any origin), so no next/image.
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={url}
-        alt=""
-        loading="lazy"
-        onError={() => setFailed(true)}
-        className="size-9 rounded-lg shrink-0 shadow-2xs object-cover bg-stone-100"
-      />
-    );
-  }
-  return <div className="size-9 rounded-lg shrink-0 shadow-2xs" style={{ background: fallbackGradient(id) }} />;
-}
-
-// Uploaded icon, or the default concentric-rings glyph.
-function BreathingIconTile({ id, url }: { id: string; url: string | null }) {
-  const [failed, setFailed] = useState(false);
-  const theme = fallbackIconTheme(id);
-  return (
-    <div
-      className="size-9 rounded-lg flex items-center justify-center shrink-0 shadow-2xs overflow-hidden"
-      style={{ backgroundColor: theme.bg, color: theme.color }}
-    >
-      {url && !failed ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={url} alt="" loading="lazy" onError={() => setFailed(true)} className="size-6 object-contain" />
-      ) : (
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="size-5"
-        >
-          <circle cx="12" cy="12" r="9" opacity="0.3" />
-          <circle cx="12" cy="12" r="5" />
-          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
-        </svg>
-      )}
     </div>
   );
 }

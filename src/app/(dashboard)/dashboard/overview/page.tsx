@@ -3,31 +3,66 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { Search, Plus } from "lucide-react";
-import { StatCardsGroup } from "@/components/romu/stat-cards-group";
-import { RecentlyUpdatedTable } from "@/components/romu/recently-updated-table";
+import { StatCardsGroup, type OverviewLibrary } from "@/components/romu/stat-cards-group";
+import { RECENT_ROWS, RecentlyUpdatedTable } from "@/components/romu/recently-updated-table";
 import { CalloutBanner } from "@/components/romu/callout-banner";
+import { useApiQuery } from "@/hooks/use-api-query";
+import { categoriesApi } from "@/lib/api/categories";
+import { practicesApi } from "@/lib/api/practices";
+
+// Interim library data until M1 (GET /admin/overview): the practice list
+// returns one type per call (8 per page, newest update first) plus counts
+// for both types. The newest RECENT_ROWS of both types are always within each
+// type's first page, so merging the two first pages is exact.
+async function loadPractices(signal: AbortSignal) {
+  const [meditations, breathing, meditationDrafts] = await Promise.all([
+    practicesApi.list({ type: "meditation" }, signal),
+    practicesApi.list({ type: "breathing" }, signal),
+    practicesApi.list({ type: "meditation", status: "draft" }, signal),
+  ]);
+  const recent = [...meditations.practices, ...breathing.practices]
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .slice(0, RECENT_ROWS);
+  return { counts: meditations.counts, drafts: meditationDrafts.meta.total, recent };
+}
 
 export default function OverviewPage() {
+  // MOCK: the header search box isn't wired to anything yet.
   const [searchQuery, setSearchQuery] = useState("");
+
+  const practices = useApiQuery(loadPractices, []);
+  const categories = useApiQuery((signal) => categoriesApi.list(signal), []);
+
+  const library: OverviewLibrary | undefined =
+    practices.data && (categories.data || categories.error)
+      ? {
+          meditations: practices.data.counts.meditations,
+          drafts: practices.data.drafts,
+          published: Math.max(0, practices.data.counts.meditations - practices.data.drafts),
+          breathing: practices.data.counts.breathing,
+          categories: categories.data ? categories.data.length : null,
+        }
+      : undefined;
+
+  const retryLibrary = () => {
+    practices.refetch();
+    categories.refetch();
+  };
 
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-6">
       {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <span className="text-xs font-semibold tracking-wider text-stone-400 uppercase">
-            Overview
-          </span>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-stone-900 mt-0.5">
-            Good morning, Amanda
-          </h1>
-          <p className="text-sm text-stone-500 mt-1">
-            Here&apos;s what&apos;s live in the app today.
-          </p>
+          <span className="text-xs font-semibold tracking-wider text-stone-400 uppercase">Overview</span>
+          {/* MOCK: greeting and name are hardcoded */}
+          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-stone-900 mt-0.5">Good morning, Amanda</h1>
+          <p className="text-sm text-stone-500 mt-1">Here&apos;s what&apos;s live in the app today.</p>
         </div>
 
         {/* Search & Action Button */}
         <div className="flex items-center gap-3">
+          {/* MOCK: search box (no search behind it yet) */}
           <div className="relative w-64">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-stone-400" />
             <input
@@ -40,7 +75,7 @@ export default function OverviewPage() {
           </div>
 
           <Link
-            href="/dashboard/meditation/edit/1"
+            href="/dashboard/meditation/new"
             className="inline-flex items-center gap-1.5 bg-[#22201E] text-white px-4 py-2 rounded-full text-xs font-medium hover:bg-[#33302C] transition-colors shrink-0 shadow-2xs cursor-pointer"
           >
             <Plus className="size-3.5" />
@@ -49,13 +84,11 @@ export default function OverviewPage() {
         </div>
       </div>
 
-      {/* 3 Metric Stat Cards */}
-      <StatCardsGroup />
+      {/* Users + Earnings are MOCK (Phase 4); Library is real (interim) */}
+      <StatCardsGroup library={library} error={practices.error} onRetry={retryLibrary} />
 
-      {/* Recently Updated Table Card */}
-      <RecentlyUpdatedTable />
+      <RecentlyUpdatedTable rows={practices.data?.recent} error={practices.error} onRetry={practices.refetch} />
 
-      {/* Bottom Notice Banner */}
       <CalloutBanner type="tip">
         Changes publish to the app instantly. Use Draft to prepare a session before it goes live.
       </CalloutBanner>
