@@ -1,4 +1,4 @@
-import type { Category, CategoryInput } from "@/types/api";
+import type { Category, CategoryInput, MoveAndDeleteResult } from "@/types/api";
 import { apiRequest } from "./client";
 
 // Content → Categories (/admin/categories). The list is small and not
@@ -29,5 +29,22 @@ export const categoriesApi = {
   // C6: back to the default glyph.
   async removeIcon(id: string): Promise<Category> {
     return (await apiRequest<Category>(`/admin/categories/${encodeURIComponent(id)}/icon`, { method: "DELETE" })).data;
+  },
+
+  // C7: hard delete, only when no practice (even a soft-deleted one) uses the
+  // category; 409 otherwise.
+  async remove(id: string): Promise<void> {
+    await apiRequest<null>(`/admin/categories/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+
+  // C8: moves every practice to the target, then deletes the category (one
+  // transaction). 400 for the same or an unknown target.
+  async moveAndDelete(id: string, targetCategoryId: string): Promise<MoveAndDeleteResult> {
+    return (
+      await apiRequest<MoveAndDeleteResult>(`/admin/categories/${encodeURIComponent(id)}/move-and-delete`, {
+        method: "POST",
+        body: { targetCategoryId },
+      })
+    ).data;
   },
 };

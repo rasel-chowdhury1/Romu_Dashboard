@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import type { Category, CategoryInput } from "@/types/api";
 import { categoriesApi } from "@/lib/api/categories";
-import { errorMessage, toastApiError } from "@/lib/api/errors";
+import { ApiError, errorMessage, toastApiError } from "@/lib/api/errors";
 import { useApiQuery } from "@/hooks/use-api-query";
 import { checkIconFile, formatFileSize, ICON_ACCEPT } from "@/lib/icon-file";
 import { ROMU_COLORS } from "@/lib/colors";
@@ -25,7 +25,6 @@ import { cn } from "@/lib/utils";
 const NAME_MAX = 20;
 const DESCRIPTION_MAX = 60;
 
-const COMING_SOON = "Coming soon";
 const DEFAULT_TILE_BG = "#F3EFEA";
 const DEFAULT_GLYPH = "#574A3D";
 
@@ -86,6 +85,16 @@ export default function CategoriesPage() {
 
   const replaceCategory = (updated: Category) =>
     setData((prev) => prev?.map((c) => (c.id === updated.id ? updated : c)));
+
+  // C7 (no target) / C8 (sessions moved to `target`).
+  const handleDeleted = (removedId: string, target?: Category) => {
+    setData((prev) =>
+      prev
+        ?.filter((c) => c.id !== removedId)
+        .map((c) => (target && c.id === target.id ? target : c))
+    );
+    setSelectedId(target?.id ?? null);
+  };
 
   const addCategory = (created: Category) => {
     setData((prev) => [...(prev ?? []), created]);
@@ -227,7 +236,10 @@ export default function CategoriesPage() {
           <EditCategoryPanel
             key={selectedCategory.id}
             category={selectedCategory}
+            otherCategories={categories.filter((c) => c.id !== selectedCategory.id)}
             onSaved={replaceCategory}
+            onDeleted={handleDeleted}
+            onStale={refetch}
           />
         </div>
       )}
@@ -240,7 +252,19 @@ export default function CategoriesPage() {
   );
 }
 
-function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved: (c: Category) => void }) {
+function EditCategoryPanel({
+  category,
+  otherCategories,
+  onSaved,
+  onDeleted,
+  onStale,
+}: {
+  category: Category;
+  otherCategories: Category[];
+  onSaved: (c: Category) => void;
+  onDeleted: (removedId: string, target?: Category) => void;
+  onStale: () => void;
+}) {
   const [editName, setEditName] = useState(category.name);
   const [editDesc, setEditDesc] = useState(category.description);
   const [isSaving, setIsSaving] = useState(false);
@@ -308,6 +332,59 @@ function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved:
   };
 
   const total = category.sessions.total;
+
+  // Delete (C7) / move sessions & delete (C8), confirmed inline (B8).
+  // "move" also opens after a 409: the list counts live sessions only, so a
+  // "0 sessions" category can still hold soft-deleted ones.
+  const [deleteMode, setDeleteMode] = useState<"delete" | "move" | null>(null);
+  const [targetId, setTargetId] = useState("");
+  const [conflictMessage, setConflictMessage] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const target = otherCategories.find((c) => c.id === targetId);
+  const busy = isSaving || iconBusy !== null || isDeleting;
+
+  const closeDelete = () => {
+    setDeleteMode(null);
+    setTargetId("");
+    setConflictMessage(null);
+  };
+
+  const handleDeleteFailed = (err: unknown) => {
+    toastApiError(err);
+    // Deleted elsewhere, or the chosen target is gone: reload the list.
+    if (err instanceof ApiError && (err.status === 404 || err.status === 400)) onStale();
+  };
+
+  const handleDelete = async () => {
+    if (isDeleting) return;
+    setIsDeleting(true);
+    try {
+      await categoriesApi.remove(category.id);
+      toast.success(`"${category.name}" deleted`);
+      onDeleted(category.id); // unmounts this panel
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setConflictMessage(err.message);
+        setDeleteMode("move");
+      } else {
+        handleDeleteFailed(err);
+      }
+      setIsDeleting(false);
+    }
+  };
+
+  const handleMoveAndDelete = async () => {
+    if (isDeleting || !target) return;
+    setIsDeleting(true);
+    try {
+      const result = await categoriesApi.moveAndDelete(category.id, target.id);
+      toast.success(`Sessions moved to "${result.target.name}" and "${category.name}" deleted`);
+      onDeleted(category.id, result.target); // unmounts this panel
+    } catch (err) {
+      handleDeleteFailed(err);
+      setIsDeleting(false);
+    }
+  };
 
   return (
     <div className="md:col-span-5 bg-white rounded-2xl border border-[#EAE5DD] p-6 shadow-2xs space-y-5">
@@ -383,7 +460,7 @@ function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved:
             />
             <button
               type="button"
-              disabled={iconBusy !== null}
+              disabled={iconBusy !== null || isDeleting}
               onClick={() => fileInputRef.current?.click()}
               className="font-semibold text-stone-800 cursor-pointer hover:text-stone-950 disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -392,7 +469,7 @@ function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved:
             {category.iconUrl && (
               <button
                 type="button"
-                disabled={iconBusy !== null}
+                disabled={iconBusy !== null || isDeleting}
                 onClick={handleRemoveIcon}
                 className="font-semibold text-[#E56B55] cursor-pointer hover:text-[#c9533f] disabled:opacity-40 disabled:cursor-not-allowed"
               >
@@ -421,29 +498,130 @@ function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved:
         </p>
       </div>
 
-      {/* Replace or delete (C7/C8, next) */}
+      {/* Replace or delete: C7 when empty, C8 with a target dropdown (B8) */}
       <div className="pt-2 border-t border-[#F0ECE5] space-y-1">
         <p className="text-xs font-semibold text-stone-800">
           Replace or delete
         </p>
-        <p className="text-[11px] text-stone-400 leading-snug">
-          Move this category&apos;s {total} {total === 1 ? "session" : "sessions"} to another category first. Sessions are never deleted with a category.
-        </p>
-        <button
-          type="button"
-          disabled
-          title={COMING_SOON}
-          className="text-xs font-semibold text-[#E56B55] pt-0.5 block disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          Move sessions &amp; delete
-        </button>
+
+        {deleteMode === null && (
+          <>
+            <p className="text-[11px] text-stone-400 leading-snug">
+              {total > 0
+                ? `Move this category's ${total} ${total === 1 ? "session" : "sessions"} to another category first. Sessions are never deleted with a category.`
+                : "This category has no sessions."}
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setDeleteMode(total > 0 ? "move" : "delete")}
+              className="text-xs font-semibold text-[#E56B55] pt-0.5 block cursor-pointer hover:text-[#c9533f] disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {total > 0 ? "Move sessions & delete" : "Delete category"}
+            </button>
+          </>
+        )}
+
+        {deleteMode === "delete" && (
+          <div className="bg-[#FDF6F4] border border-[#F3D9D2] rounded-xl p-3 space-y-2.5 mt-1.5">
+            <p className="text-xs text-stone-700 leading-snug">
+              Delete &ldquo;{category.name}&rdquo;? This can&apos;t be undone.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeDelete}
+                disabled={isDeleting}
+                className="px-3.5 py-1 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDelete}
+                disabled={isDeleting}
+                className="px-3.5 py-1 rounded-full bg-[#E56B55] text-white text-xs font-semibold hover:bg-[#c9533f] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isDeleting ? "Deleting…" : "Delete"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {deleteMode === "move" && (
+          <div className="bg-[#FDF6F4] border border-[#F3D9D2] rounded-xl p-3 space-y-2.5 mt-1.5">
+            {conflictMessage && (
+              <p className="text-[11px] text-[#c9533f] leading-snug">{conflictMessage}</p>
+            )}
+            {otherCategories.length === 0 ? (
+              <p className="text-xs text-stone-700 leading-snug">
+                Create another category to move these sessions to first.
+              </p>
+            ) : (
+              <>
+                <div className="space-y-1">
+                  <label htmlFor="move-target" className="block text-xs text-stone-600 font-medium">
+                    Move sessions to
+                  </label>
+                  <select
+                    id="move-target"
+                    value={targetId}
+                    disabled={isDeleting}
+                    onChange={(e) => setTargetId(e.target.value)}
+                    className={cn(inputClass, "bg-white cursor-pointer")}
+                  >
+                    <option value="" disabled>
+                      Choose a category
+                    </option>
+                    {otherCategories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.sessions.total} {c.sessions.total === 1 ? "session" : "sessions"})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <p className="text-[11px] text-stone-600 leading-snug">
+                  {target ? (
+                    <>
+                      {total > 0
+                        ? `${total} ${total === 1 ? "session" : "sessions"} will move to `
+                        : "Its sessions will move to "}
+                      <span className="font-semibold">&ldquo;{target.name}&rdquo;</span>.{" "}
+                    </>
+                  ) : null}
+                  &ldquo;{category.name}&rdquo; will be deleted. This can&apos;t be undone.
+                </p>
+              </>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeDelete}
+                disabled={isDeleting}
+                className="px-3.5 py-1 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              {otherCategories.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleMoveAndDelete}
+                  disabled={!target || isDeleting}
+                  className="px-3.5 py-1 rounded-full bg-[#E56B55] text-white text-xs font-semibold hover:bg-[#c9533f] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isDeleting ? "Moving…" : "Move & delete"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Action buttons */}
       <div className="pt-3 border-t border-[#F0ECE5] flex items-center justify-end gap-2.5">
         <button
           type="button"
-          disabled={!isDirty || isSaving}
+          disabled={!isDirty || isSaving || isDeleting}
           onClick={() => {
             setEditName(category.name);
             setEditDesc(category.description);
@@ -455,7 +633,7 @@ function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved:
         <button
           type="button"
           onClick={handleSaveChanges}
-          disabled={!canSave}
+          disabled={!canSave || isDeleting}
           className="px-4 py-1.5 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isSaving ? "Saving…" : "Save changes"}

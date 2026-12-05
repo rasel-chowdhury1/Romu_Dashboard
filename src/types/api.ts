@@ -89,3 +89,10 @@ export interface CategoryInput {
   name?: string;
   description?: string;
 }
+
+// POST /admin/categories/:id/move-and-delete. `movedCount` includes
+// soft-deleted practices, so it can exceed the count the list showed.
+export interface MoveAndDeleteResult {
+  movedCount: number;
+  target: Category;
+}
