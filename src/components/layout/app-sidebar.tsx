@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   LayoutGrid,
   Music2,
@@ -26,6 +26,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/components/auth/auth-provider";
 
 import Image from "next/image";
 import AllImages from "@/assets/AllImages";
@@ -77,7 +78,17 @@ export function AppSidebar() {
   const { state, toggleSidebar } = useSidebar();
   const collapsed = state === "collapsed";
   const pathname = usePathname();
-  const router = useRouter();
+  const { admin, signOut } = useAuth();
+  const [signingOut, setSigningOut] = React.useState(false);
+  const displayName = admin?.name || admin?.email || "";
+  const initial = (displayName.charAt(0) || "A").toUpperCase();
+
+  // AuthGate sends the admin to /sign-in once the session is cleared.
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    await signOut();
+  };
 
   return (
     <Sidebar className="sticky top-0 bg-white border-r border-[#EFEBE4]">
@@ -190,23 +201,24 @@ export function AppSidebar() {
           )}
         >
           <div className="size-9 rounded-full bg-[#EBDCCB] text-[#574A3D] flex items-center justify-center font-semibold text-sm shrink-0">
-            A
+            {initial}
           </div>
 
           {!collapsed && (
             <div className="flex-1 min-w-0">
               <p className="truncate text-sm font-semibold text-stone-900 leading-tight">
-                Amanda
+                {admin?.name || "Admin"}
               </p>
               <p className="truncate text-xs text-stone-500">
-                admin@romu.app
+                {admin?.email}
               </p>
             </div>
           )}
 
           <button
-            onClick={() => router.push("/sign-in")}
-            className="flex shrink-0 items-center justify-center rounded-lg p-1.5 text-stone-400 hover:text-stone-800 transition-colors cursor-pointer"
+            onClick={handleSignOut}
+            disabled={signingOut}
+            className="flex shrink-0 items-center justify-center rounded-lg p-1.5 text-stone-400 hover:text-stone-800 transition-colors cursor-pointer disabled:opacity-50"
             title="Log out"
             aria-label="Log out"
           >

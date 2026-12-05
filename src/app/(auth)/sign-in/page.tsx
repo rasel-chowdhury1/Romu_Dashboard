@@ -1,33 +1,57 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { AuthLayout } from "@/components/layout/auth-layout";
+import { LoadingScreen } from "@/components/layout/loading-screen";
+import { safeNextPath, useAuth } from "@/components/auth/auth-provider";
+import { toastApiError } from "@/lib/api/errors";
 
 export default function SignInPage() {
+  // useSearchParams (?next=) needs a Suspense boundary in Next 16.
+  return (
+    <Suspense fallback={<LoadingScreen />}>
+      <SignInForm />
+    </Suspense>
+  );
+}
+
+function SignInForm() {
   const router = useRouter();
-  const [email, setEmail] = useState("admin@romu.app");
-  const [password, setPassword] = useState("••••••••");
+  const searchParams = useSearchParams();
+  const nextPath = safeNextPath(searchParams.get("next"));
+  const { status, signIn } = useAuth();
+
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  // Already signed in (session restored from the cookie): go straight in.
+  useEffect(() => {
+    if (status === "authenticated") router.replace(nextPath);
+  }, [status, nextPath, router]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !password.trim()) {
+    if (!email.trim() || !password) {
       toast.error("Please fill in both email and password");
       return;
     }
 
     setIsLoading(true);
-    setTimeout(() => {
+    try {
+      const admin = await signIn(email, password, rememberMe);
+      toast.success(`Welcome back${admin.name ? `, ${admin.name}` : ""}!`);
+      router.replace(nextPath);
+    } catch (err) {
+      toastApiError(err, "Sign-in failed. Please try again.");
       setIsLoading(false);
-      toast.success("Welcome back, Amanda!");
-      router.push("/dashboard/overview");
-    }, 600);
+    }
   };
 
   return (

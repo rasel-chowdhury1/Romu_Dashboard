@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import { useRouter } from "next/navigation";
 import {
   Eye,
   EyeOff,
@@ -9,24 +8,35 @@ import {
   Info,
   Check,
   LogOut,
+  KeyRound,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/components/auth/auth-provider";
+import { settingsApi } from "@/lib/api/settings";
+import { toastApiError } from "@/lib/api/errors";
+import { formatLastSignIn } from "@/lib/format-date";
+import type { UpdateProfileInput } from "@/types/api";
 
 export default function SettingsPage() {
-  const router = useRouter();
+  const { admin, signOut, updateAdmin } = useAuth();
 
-  // Profile Form States
-  const [profileName, setProfileName] = useState("Amanda");
-  const [profileEmail, setProfileEmail] = useState("admin@romu.app");
+  // Profile Form States (AuthGate renders this page only once the admin is loaded)
+  const [profileName, setProfileName] = useState(admin?.name ?? "");
+  const [profileEmail, setProfileEmail] = useState(admin?.email ?? "");
   const [isSavingProfile, setIsSavingProfile] = useState(false);
 
+  // Decision B2: changing the email asks for the current password in a dialog.
+  const [emailPasswordOpen, setEmailPasswordOpen] = useState(false);
+  const [emailPassword, setEmailPassword] = useState("");
+  const [showEmailPassword, setShowEmailPassword] = useState(false);
+
   // Password Form States
-  const [currentPassword, setCurrentPassword] = useState("admin12345");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [showCurrentPassword, setShowCurrentPassword] = useState(false);
-  const [newPassword, setNewPassword] = useState("romu2026pass");
+  const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
-  const [confirmPassword, setConfirmPassword] = useState("romu2026pass");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
 
@@ -39,6 +49,8 @@ export default function SettingsPage() {
 
   // Sign out confirmation modal
   const [showSignOutModal, setShowSignOutModal] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const lastSignIn = formatLastSignIn(admin?.lastLoginAt, admin?.lastLoginCity);
 
   // Dynamic monthly equivalent for yearly price
   const yearlyNumeric = parseFloat(yearlyPrice.replace(/[^0-9.]/g, "")) || 0;
@@ -63,24 +75,68 @@ export default function SettingsPage() {
   const strengthScore = getPasswordStrength();
 
   // Handlers
+  const saveProfile = async (input: UpdateProfileInput) => {
+    setIsSavingProfile(true);
+    try {
+      const updated = await settingsApi.updateProfile(input);
+      updateAdmin(updated);
+      setProfileName(updated.name);
+      setProfileEmail(updated.email);
+      setEmailPasswordOpen(false);
+      setEmailPassword("");
+      toast.success("Profile updated successfully");
+    } catch (err) {
+      toastApiError(err, "Couldn't update your profile. Please try again.");
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!profileName.trim()) {
+    const name = profileName.trim();
+    const email = profileEmail.trim().toLowerCase();
+    if (!name) {
       toast.error("Name cannot be empty");
       return;
     }
-    if (!profileEmail.includes("@")) {
+    if (name.length > 100) {
+      toast.error("Name must be at most 100 characters");
+      return;
+    }
+    if (!email.includes("@")) {
       toast.error("Please enter a valid email address");
       return;
     }
-    setIsSavingProfile(true);
-    setTimeout(() => {
-      setIsSavingProfile(false);
-      toast.success("Profile updated successfully");
-    }, 400);
+
+    const nameChanged = name !== admin?.name;
+    const emailChanged = email !== admin?.email;
+    if (!nameChanged && !emailChanged) {
+      toast("No changes to save");
+      return;
+    }
+    if (emailChanged) {
+      setEmailPasswordOpen(true); // confirm with the current password (B2)
+      return;
+    }
+    void saveProfile({ name });
   };
 
-  const handleUpdatePassword = (e: React.FormEvent) => {
+  const handleConfirmEmailChange = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailPassword) {
+      toast.error("Please enter your current password");
+      return;
+    }
+    const name = profileName.trim();
+    void saveProfile({
+      ...(name !== admin?.name && { name }),
+      email: profileEmail.trim().toLowerCase(),
+      currentPassword: emailPassword,
+    });
+  };
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentPassword) {
       toast.error("Please enter your current password");
@@ -90,18 +146,27 @@ export default function SettingsPage() {
       toast.error("New password must be at least 8 characters");
       return;
     }
+    if (newPassword.length > 128) {
+      toast.error("New password must be at most 128 characters");
+      return;
+    }
     if (newPassword !== confirmPassword) {
       toast.error("New passwords do not match");
       return;
     }
     setIsUpdatingPassword(true);
-    setTimeout(() => {
-      setIsUpdatingPassword(false);
+    try {
+      // Keeps this browser signed in (fresh token); other sessions are signed out.
+      await settingsApi.changePassword(currentPassword, newPassword);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      toast.success("Password updated successfully");
-    }, 400);
+      toast.success("Password updated. Other devices were signed out.");
+    } catch (err) {
+      toastApiError(err, "Couldn't update your password. Please try again.");
+    } finally {
+      setIsUpdatingPassword(false);
+    }
   };
 
   const handleSavePlans = (e: React.FormEvent) => {
@@ -113,9 +178,11 @@ export default function SettingsPage() {
     }, 400);
   };
 
-  const handleSignOut = () => {
+  // AuthGate sends the admin to /sign-in once the session is cleared.
+  const handleSignOut = async () => {
+    setIsSigningOut(true);
+    await signOut();
     toast.success("Signed out successfully");
-    router.push("/sign-in");
   };
 
   return (
@@ -487,11 +554,11 @@ export default function SettingsPage() {
       <div className="bg-white rounded-2xl border border-[#EAE5DD] p-4.5 flex items-center justify-between shadow-2xs">
         <div>
           <p className="text-xs font-semibold text-stone-900">
-            Signed in as {profileEmail}
+            Signed in as {admin?.email}
           </p>
-          <p className="text-[11px] text-stone-400 mt-0.5">
-            Last sign-in today at 08:02 from Vilnius
-          </p>
+          {lastSignIn && (
+            <p className="text-[11px] text-stone-400 mt-0.5">{lastSignIn}</p>
+          )}
         </div>
 
         <button
@@ -530,12 +597,80 @@ export default function SettingsPage() {
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="px-5 py-2 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer"
+                disabled={isSigningOut}
+                className="px-5 py-2 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
               >
-                Sign out
+                {isSigningOut ? "Signing out..." : "Sign out"}
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 5. Confirm email change with the current password (decision B2) */}
+      {emailPasswordOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmEmailChange}
+            className="bg-white rounded-2xl border border-[#EAE5DD] shadow-xl w-full max-w-sm p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-center gap-3">
+              <div className="size-10 rounded-full bg-[#F3EFEA] text-[#574A3D] flex items-center justify-center shrink-0">
+                <KeyRound className="size-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-stone-900">Confirm email change</h3>
+                <p className="text-xs text-stone-500 mt-0.5">
+                  Enter your current password to sign in with {profileEmail.trim().toLowerCase()}.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="email-change-pw" className="block text-xs text-stone-600 font-medium">
+                Current password
+              </label>
+              <div className="relative">
+                <input
+                  id="email-change-pw"
+                  type={showEmailPassword ? "text" : "password"}
+                  autoFocus
+                  autoComplete="current-password"
+                  value={emailPassword}
+                  onChange={(e) => setEmailPassword(e.target.value)}
+                  className="w-full bg-[#FAF8F5] border border-[#E2DDD5] rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-stone-900 outline-none focus:border-[#D4704B] focus:bg-white transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowEmailPassword(!showEmailPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 transition-colors p-1"
+                  aria-label="Toggle password visibility"
+                >
+                  {showEmailPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-[#F0ECE5] flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setEmailPasswordOpen(false);
+                  setEmailPassword("");
+                }}
+                className="px-4 py-2 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingProfile}
+                className="px-5 py-2 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
+              >
+                {isSavingProfile ? "Saving..." : "Change email"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

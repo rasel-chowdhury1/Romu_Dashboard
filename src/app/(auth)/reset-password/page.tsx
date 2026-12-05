@@ -1,15 +1,40 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { Suspense, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff, ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 import { AuthLayout } from "@/components/layout/auth-layout";
+import { LoadingScreen } from "@/components/layout/loading-screen";
+import { authApi } from "@/lib/api/auth";
+import { ApiError, toastApiError } from "@/lib/api/errors";
 import { cn } from "@/lib/utils";
 
 export default function ResetPasswordPage() {
+  // useSearchParams (?token=) needs a Suspense boundary in Next 16.
+  return (
+    <Suspense fallback={<LoadingScreen />}>
+      <ResetPasswordForm />
+    </Suspense>
+  );
+}
+
+const backToSignIn = (
+  <Link
+    href="/sign-in"
+    className="inline-flex items-center gap-1.5 font-semibold text-stone-700 hover:text-[#D4704B] transition-colors"
+  >
+    <ArrowLeft className="size-3.5" />
+    Back to sign in
+  </Link>
+);
+
+// Opened from the emailed link: /reset-password?token=… (decision B1).
+function ResetPasswordForm() {
   const router = useRouter();
+  const token = useSearchParams().get("token") ?? "";
+  const [linkInvalid, setLinkInvalid] = useState(token.length < 20);
   const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -26,10 +51,14 @@ export default function ResetPasswordPage() {
   };
   const strengthScore = getPasswordStrength();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword.length < 8) {
       toast.error("Password must be at least 8 characters");
+      return;
+    }
+    if (newPassword.length > 128) {
+      toast.error("Password must be at most 128 characters");
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -38,27 +67,44 @@ export default function ResetPasswordPage() {
     }
 
     setIsLoading(true);
-    setTimeout(() => {
+    try {
+      const message = await authApi.resetPassword(token, newPassword);
+      toast.success(message || "Password updated. Sign in with your new password.");
+      router.replace("/sign-in");
+    } catch (err) {
+      // 400: used, expired or unknown link
+      if (err instanceof ApiError && err.status === 400 && err.message !== "Validation Error") {
+        setLinkInvalid(true);
+      }
+      toastApiError(err, "Couldn't reset the password. Please try again.");
       setIsLoading(false);
-      toast.success("Password reset successfully! Signing you in...");
-      router.push("/dashboard/overview");
-    }, 600);
+    }
   };
+
+  if (linkInvalid) {
+    return (
+      <AuthLayout
+        heroQuote="Create a new strong password for your studio account."
+        title="Link expired"
+        subtitle="This reset link was already used, has expired, or was replaced by a newer one. Use the link in your most recent email, or request a new one: links work once, for 30 minutes."
+        footerHelp={backToSignIn}
+      >
+        <Link
+          href="/forgot-password"
+          className="block w-full text-center bg-[#22201E] text-white py-3.5 rounded-full text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs"
+        >
+          Request a new link
+        </Link>
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout
       heroQuote="Create a new strong password for your studio account."
       title="Reset password"
       subtitle="Enter your new password below. Make sure it's at least 8 characters."
-      footerHelp={
-        <Link
-          href="/sign-in"
-          className="inline-flex items-center gap-1.5 font-semibold text-stone-700 hover:text-[#D4704B] transition-colors"
-        >
-          <ArrowLeft className="size-3.5" />
-          Back to sign in
-        </Link>
-      }
+      footerHelp={backToSignIn}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {/* New password */}
@@ -161,7 +207,7 @@ export default function ResetPasswordPage() {
             disabled={isLoading}
             className="w-full bg-[#22201E] text-white py-3.5 rounded-full text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
           >
-            {isLoading ? "Updating password..." : "Reset password & sign in"}
+            {isLoading ? "Updating password..." : "Reset password"}
           </button>
         </div>
       </form>
