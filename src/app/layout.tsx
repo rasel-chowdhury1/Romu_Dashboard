@@ -3,7 +3,7 @@ import "@fontsource/open-sauce-two/latin.css";
 import "@fontsource/open-sauce-two/latin-italic.css";
 import "./globals.css";
 import { Toaster } from "sonner";
-import { NotificationsProvider } from "@/lib/notifications-store";
+import { AuthProvider } from "@/components/auth/auth-provider";
 
 export const metadata: Metadata = {
   title: "Romu - Content Studio",
@@ -50,7 +50,7 @@ export default function RootLayout({
             },
           }}
         />
-        <NotificationsProvider>{children}</NotificationsProvider>
+        <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
   );
