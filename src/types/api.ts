@@ -96,3 +96,70 @@ export interface MoveAndDeleteResult {
   movedCount: number;
   target: Category;
 }
+
+// ---- Meditation & Breathing (/admin/practices) ----
+
+export type PracticeType = "meditation" | "breathing";
+export type PracticeStatus = "draft" | "published";
+export type PracticeStatusFilter = "all" | PracticeStatus;
+export type PracticePlacement = "featured" | "recommended" | null;
+
+interface StudioRowBase {
+  id: string;
+  title: string;
+  status: PracticeStatus;
+  isFeatured: boolean;
+  isRecommended: boolean;
+  placement: PracticePlacement;
+  playCount: number;
+  updatedAt: string;
+}
+
+export interface StudioMeditationRow extends StudioRowBase {
+  type: "meditation";
+  narratorName: string | null;
+  category: { id: string; name: string; slug: string } | null;
+  durationSeconds: number | null;
+  coverUrl: string | null;
+}
+
+export interface BreathingPattern {
+  text: string; // "4 · 2 · 6"
+  inhaleSec: number;
+  holdInSec: number;
+  exhaleSec: number;
+  holdOutSec: number;
+  cyclesPerMinute: number;
+}
+
+export interface StudioBreathingRow extends StudioRowBase {
+  type: "breathing";
+  subtitle: string | null;
+  pattern: BreathingPattern | null;
+  sessionLengthsMinutes: number[];
+  iconUrl: string | null;
+}
+
+export type StudioPracticeRow = StudioMeditationRow | StudioBreathingRow;
+
+// All live practices, ignoring the filters (header and tab numbers).
+export interface PracticeCounts {
+  meditations: number;
+  breathing: number;
+  published: number;
+}
+
+// GET /admin/practices. Fixed page size (8), newest update first.
+export interface PracticeListQuery {
+  type: PracticeType;
+  search?: string; // title or narrator (meditation) / subtitle (breathing), ≤ 100
+  categoryId?: string; // meditation only
+  status?: PracticeStatusFilter;
+  page?: number;
+}
+
+export interface PracticeList {
+  counts: PracticeCounts;
+  practices: StudioPracticeRow[];
+  meta: PageMeta; // filtered total
+}

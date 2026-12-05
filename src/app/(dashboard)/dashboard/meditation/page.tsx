@@ -1,163 +1,317 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Search,
   Plus,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   MoreHorizontal,
   Check,
+  RotateCw,
 } from "lucide-react";
-import {
-  INITIAL_MEDITATIONS,
-  INITIAL_BREATHING,
-  MeditationItem,
-  BreathingItem,
-} from "@/lib/romu-data";
 import { CategoryBadge } from "@/components/romu/category-badge";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { PlacementBadge } from "@/components/romu/placement-badge";
 import { BulkActionBar } from "@/components/romu/bulk-action-bar";
+import { LoadingScreen } from "@/components/layout/loading-screen";
+import { useApiQuery } from "@/hooks/use-api-query";
+import { categoriesApi } from "@/lib/api/categories";
+import { practicesApi } from "@/lib/api/practices";
+import { errorMessage } from "@/lib/api/errors";
+import { formatRelativeTime } from "@/lib/format-relative-time";
+import {
+  fallbackGradient,
+  fallbackIconTheme,
+  formatDuration,
+  formatSessionLengths,
+  placementLabel,
+} from "@/lib/practice-format";
 import { cn } from "@/lib/utils";
+import type {
+  PracticeStatusFilter,
+  PracticeType,
+  StudioBreathingRow,
+  StudioMeditationRow,
+} from "@/types/api";
 
-type ActiveTab = "meditation" | "breathing";
-type StatusFilter = "all" | "published" | "draft";
+// ---- URL state: ?tab=breathing&q=…&category=<id>&status=draft&page=2 ----
+// Defaults are left out. Values are sanitized here because the API answers
+// 400 to an unknown status, a malformed categoryId or a page outside 1–10000.
+
+const STATUS_FILTERS: PracticeStatusFilter[] = ["all", "published", "draft"];
+const OBJECT_ID = /^[a-f0-9]{24}$/i;
+const SEARCH_MAX = 100;
+const PAGE_MAX = 10_000;
+const SEARCH_DELAY_MS = 300;
+
+interface ListState {
+  tab: PracticeType;
+  q: string;
+  category: string; // "" = all categories (meditation only)
+  status: PracticeStatusFilter;
+  page: number;
+}
+
+function readState(params: URLSearchParams): ListState {
+  const tab: PracticeType = params.get("tab") === "breathing" ? "breathing" : "meditation";
+  const rawStatus = params.get("status") as PracticeStatusFilter | null;
+  const rawCategory = params.get("category") ?? "";
+  const rawPage = Number(params.get("page"));
+  return {
+    tab,
+    q: (params.get("q") ?? "").trim().slice(0, SEARCH_MAX),
+    category: tab === "meditation" && OBJECT_ID.test(rawCategory) ? rawCategory : "",
+    status: rawStatus && STATUS_FILTERS.includes(rawStatus) ? rawStatus : "all",
+    page: Number.isInteger(rawPage) && rawPage >= 1 ? Math.min(rawPage, PAGE_MAX) : 1,
+  };
+}
+
+function toQueryString(s: ListState): string {
+  const params = new URLSearchParams();
+  if (s.tab !== "meditation") params.set("tab", s.tab);
+  if (s.q) params.set("q", s.q);
+  if (s.category) params.set("category", s.category);
+  if (s.status !== "all") params.set("status", s.status);
+  if (s.page > 1) params.set("page", String(s.page));
+  return params.toString();
+}
+
+// 1 … 4 5 6 … 12
+function pageItems(current: number, total: number): (number | "gap")[] {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const from = Math.max(2, Math.min(current - 1, total - 4));
+  const to = Math.min(total - 1, Math.max(current + 1, 5));
+  const items: (number | "gap")[] = [1];
+  if (from > 2) items.push("gap");
+  for (let p = from; p <= to; p++) items.push(p);
+  if (to < total - 1) items.push("gap");
+  items.push(total);
+  return items;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export default function MeditationAndBreathingPage() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("meditation");
+  // useSearchParams needs a Suspense boundary in Next 16.
+  return (
+    <Suspense fallback={<LoadingScreen />}>
+      <PracticeListPage />
+    </Suspense>
+  );
+}
 
-  // Search & Filters
-  const [searchQuery, setSearchQuery] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+function PracticeListPage() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const currentQuery = searchParams.toString();
+  const state = useMemo(() => readState(new URLSearchParams(currentQuery)), [currentQuery]);
+  const { tab, q, category, status, page } = state;
+
+  const navigate = useCallback(
+    (patch: Partial<ListState>, mode: "push" | "replace" = "push") => {
+      const qs = toQueryString({ ...readState(new URLSearchParams(currentQuery)), ...patch });
+      const href = qs ? `${pathname}?${qs}` : pathname;
+      if (mode === "push") router.push(href, { scroll: false });
+      else router.replace(href, { scroll: false });
+    },
+    [currentQuery, pathname, router]
+  );
+
+  // A bad or non-canonical URL is replaced once by its sanitized form.
+  useEffect(() => {
+    const canonical = toQueryString(state);
+    if (canonical !== currentQuery) router.replace(canonical ? `${pathname}?${canonical}` : pathname, { scroll: false });
+  }, [state, currentQuery, pathname, router]);
+
+  // ---- Search: local input, pushed to ?q after a pause ----
+  const [searchInput, setSearchInput] = useState(q);
+  const [syncedQ, setSyncedQ] = useState(q);
+  if (q !== syncedQ) {
+    // ?q changed from outside the box (back/forward, tab switch, clear filters)
+    setSyncedQ(q);
+    setSearchInput(q);
+  }
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The timer fires after later renders: it must use the URL as it is then
+  // (a filter may have been clicked meanwhile), not the one it was set in.
+  const latest = useRef({ q, navigate });
+  useEffect(() => {
+    latest.current = { q, navigate };
+  });
+  useEffect(() => {
+    const timer = searchTimer;
+    return () => {
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
+
+  const onSearchChange = (value: string) => {
+    setSearchInput(value);
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => {
+      const next = value.trim().slice(0, SEARCH_MAX);
+      if (next === latest.current.q) return;
+      setSyncedQ(next); // ours: don't overwrite what's being typed
+      latest.current.navigate({ q: next, page: 1 }, "replace");
+    }, SEARCH_DELAY_MS);
+  };
+
+  const cancelPendingSearch = () => {
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+  };
+
+  const switchTab = (next: PracticeType) => {
+    if (next === tab) return;
+    cancelPendingSearch();
+    navigate({ tab: next, q: "", category: "", page: 1 });
+  };
+
+  const clearFilters = () => {
+    cancelPendingSearch();
+    navigate({ q: "", category: "", status: "all", page: 1 });
+  };
+
+  // ---- Data ----
+  const queryKey = toQueryString(state);
+  const list = useApiQuery(
+    async (signal) => ({
+      key: queryKey,
+      tab,
+      ...(await practicesApi.list(
+        { type: tab, search: q, categoryId: category || undefined, status, page },
+        signal
+      )),
+    }),
+    [queryKey]
+  );
+  const categories = useApiQuery((signal) => categoriesApi.list(signal));
+
+  const data = list.data;
+  const current = data?.key === queryKey ? data : undefined;
+  // Rows of the other tab must never show in this table: skeleton instead.
+  const sameTab = data?.tab === tab ? data : undefined;
+  const counts = data?.counts;
+  const meta = sameTab?.meta;
+  const totalPage = meta?.totalPage ?? 0;
+
+  // A category that no longer exists (deleted) is dropped from the URL.
+  const categoryList = categories.data;
+  const unknownCategory = !!category && !!categoryList && !categoryList.some((c) => c.id === category);
+  useEffect(() => {
+    if (unknownCategory) navigate({ category: "", page: 1 }, "replace");
+  }, [unknownCategory, navigate]);
+
+  // Past the last page (e.g. an edited URL, or rows deleted elsewhere).
+  const pageOverflow = current ? (current.meta.total === 0 ? page > 1 : page > current.meta.totalPage) : false;
+  const lastPage = current ? Math.max(1, current.meta.totalPage) : 1;
+  useEffect(() => {
+    if (pageOverflow) navigate({ page: lastPage }, "replace");
+  }, [pageOverflow, lastPage, navigate]);
+
+  // ---- Selection: real ids on this page only; cleared when the query changes ----
+  const [selection, setSelection] = useState<{ key: string; ids: string[] }>({ key: queryKey, ids: [] });
+  const selectedIds = selection.key === queryKey ? selection.ids : [];
+  const setSelectedIds = (ids: string[]) => setSelection({ key: queryKey, ids });
+
+  const meditationRows = (sameTab?.practices ?? []).filter((p): p is StudioMeditationRow => p.type === "meditation");
+  const breathingRows = (sameTab?.practices ?? []).filter((p): p is StudioBreathingRow => p.type === "breathing");
+  const rowIds = (tab === "meditation" ? meditationRows : breathingRows).map((r) => r.id);
+
+  const handleToggleSelect = (id: string) =>
+    setSelectedIds(selectedIds.includes(id) ? selectedIds.filter((x) => x !== id) : [...selectedIds, id]);
+  const allSelected = rowIds.length > 0 && rowIds.every((id) => selectedIds.includes(id));
+  const handleToggleSelectAll = () => setSelectedIds(allSelected ? [] : rowIds);
+
+  // ---- Category dropdown ----
   const [categoryDropdownOpen, setCategoryDropdownOpen] = useState(false);
+  const categoryLabel = !category
+    ? "All categories"
+    : (categoryList?.find((c) => c.id === category)?.name ?? "Category…");
 
-  // Data states
-  const [meditations, setMeditations] =
-    useState<MeditationItem[]>(INITIAL_MEDITATIONS);
-  const [breathingExercises, setBreathingExercises] =
-    useState<BreathingItem[]>(INITIAL_BREATHING);
+  const showSkeleton = !sameTab && !list.error;
+  const isRefreshing = list.isLoading && !!sameTab;
+  const hasFilters = !!q || !!category || status !== "all";
+  const rowCount = rowIds.length;
+  const from = meta && meta.total > 0 ? (meta.page - 1) * meta.limit + 1 : 0;
+  const to = meta ? from + rowCount - (rowCount > 0 ? 1 : 0) : 0;
 
-  // Multi-selection state
-  // Pre-select rows matching screenshot for fidelity (e.g. A softer morning & Coming back to yourself in Meditation, Sleep 4-7-8 in Breathing)
-  const [selectedMeditationIds, setSelectedMeditationIds] = useState<string[]>([
-    "2",
-    "5",
-  ]);
-  const [selectedBreathingIds, setSelectedBreathingIds] = useState<string[]>([
-    "b2",
-  ]);
+  const tabButton = (value: PracticeType, label: string, count: number | undefined) => (
+    <button
+      type="button"
+      onClick={() => switchTab(value)}
+      className={cn(
+        "pb-3 text-sm font-semibold transition-colors flex items-center gap-2 relative cursor-pointer",
+        tab === value
+          ? "text-stone-900 border-b-2 border-[#D4704B] -mb-[1px]"
+          : "text-stone-400 hover:text-stone-700"
+      )}
+    >
+      <span>{label}</span>
+      <span className="text-xs font-medium text-stone-400">{count ?? "—"}</span>
+    </button>
+  );
 
-  // Current selections based on tab
-  const selectedIds =
-    activeTab === "meditation" ? selectedMeditationIds : selectedBreathingIds;
-  const setSelectedIds =
-    activeTab === "meditation"
-      ? setSelectedMeditationIds
-      : setSelectedBreathingIds;
+  const checkboxHeader = (
+    <th className="py-3 px-4 w-10 text-center">
+      <input
+        type="checkbox"
+        checked={allSelected}
+        disabled={rowCount === 0}
+        onChange={handleToggleSelectAll}
+        aria-label="Select all on this page"
+        className="size-4 accent-[#22201E] rounded cursor-pointer disabled:cursor-default"
+      />
+    </th>
+  );
 
-  // Filtered Meditations
-  const filteredMeditations = useMemo(() => {
-    return meditations.filter((item) => {
-      const matchesSearch =
-        item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        item.author.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesCat =
-        categoryFilter === "all" ||
-        item.category.toLowerCase() === categoryFilter.toLowerCase();
-      const matchesStatus =
-        statusFilter === "all" || item.status === statusFilter;
-      return matchesSearch && matchesCat && matchesStatus;
-    });
-  }, [meditations, searchQuery, categoryFilter, statusFilter]);
+  const rowCheckbox = (id: string, title: string) => (
+    <td className="py-3.5 px-4 text-center">
+      <input
+        type="checkbox"
+        checked={selectedIds.includes(id)}
+        onChange={() => handleToggleSelect(id)}
+        aria-label={`Select ${title}`}
+        className="size-4 accent-[#22201E] rounded cursor-pointer"
+      />
+    </td>
+  );
 
-  // Filtered Breathing
-  const filteredBreathing = useMemo(() => {
-    return breathingExercises.filter((item) => {
-      const matchesSearch =
-        item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        item.subtitle.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesStatus =
-        statusFilter === "all" || item.status === statusFilter;
-      return matchesSearch && matchesStatus;
-    });
-  }, [breathingExercises, searchQuery, statusFilter]);
+  const rowActions = (
+    <td className="py-3.5 px-4 text-right whitespace-nowrap">
+      <button
+        type="button"
+        className="p-1 rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+      >
+        <MoreHorizontal className="size-4" />
+      </button>
+    </td>
+  );
 
-  // Checkbox handlers
-  const handleToggleSelect = (id: string) => {
-    if (selectedIds.includes(id)) {
-      setSelectedIds(selectedIds.filter((item) => item !== id));
-    } else {
-      setSelectedIds([...selectedIds, id]);
-    }
-  };
+  const statusCell = (row: { status: "published" | "draft" }) => (
+    <td className="py-3.5 px-4 whitespace-nowrap">
+      <StatusBadge status={row.status}>{row.status === "published" ? "Published" : "Draft"}</StatusBadge>
+    </td>
+  );
 
-  const handleToggleSelectAll = () => {
-    const currentList =
-      activeTab === "meditation" ? filteredMeditations : filteredBreathing;
-    if (selectedIds.length === currentList.length) {
-      setSelectedIds([]);
-    } else {
-      setSelectedIds(currentList.map((item) => item.id));
-    }
-  };
+  const placementCell = (row: StudioMeditationRow | StudioBreathingRow) => (
+    <td className="py-3.5 px-4 whitespace-nowrap">
+      <PlacementBadge placement={placementLabel(row.placement)} />
+    </td>
+  );
 
-  // Bulk actions
-  const handleBulkPublish = () => {
-    if (activeTab === "meditation") {
-      setMeditations((prev) =>
-        prev.map((item) =>
-          selectedMeditationIds.includes(item.id)
-            ? { ...item, status: "published" }
-            : item
-        )
-      );
-    } else {
-      setBreathingExercises((prev) =>
-        prev.map((item) =>
-          selectedBreathingIds.includes(item.id)
-            ? { ...item, status: "published" }
-            : item
-        )
-      );
-    }
-    setSelectedIds([]);
-  };
-
-  const handleBulkUnpublish = () => {
-    if (activeTab === "meditation") {
-      setMeditations((prev) =>
-        prev.map((item) =>
-          selectedMeditationIds.includes(item.id)
-            ? { ...item, status: "draft" }
-            : item
-        )
-      );
-    } else {
-      setBreathingExercises((prev) =>
-        prev.map((item) =>
-          selectedBreathingIds.includes(item.id)
-            ? { ...item, status: "draft" }
-            : item
-        )
-      );
-    }
-    setSelectedIds([]);
-  };
-
-  const handleBulkDelete = () => {
-    if (activeTab === "meditation") {
-      setMeditations((prev) =>
-        prev.filter((item) => !selectedMeditationIds.includes(item.id))
-      );
-    } else {
-      setBreathingExercises((prev) =>
-        prev.filter((item) => !selectedBreathingIds.includes(item.id))
-      );
-    }
-    setSelectedIds([]);
-  };
+  const updatedCell = (row: StudioMeditationRow | StudioBreathingRow) => (
+    <td
+      className="py-3.5 px-4 whitespace-nowrap text-xs text-stone-400"
+      title={row.updatedAt ? new Date(row.updatedAt).toLocaleString() : undefined}
+    >
+      {row.updatedAt ? formatRelativeTime(row.updatedAt) : "—"}
+    </td>
+  );
 
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-6">
@@ -171,14 +325,23 @@ export default function MeditationAndBreathingPage() {
             Meditation & Breathing
           </h1>
           <p className="text-sm text-stone-500 mt-1">
-            24 meditations <span className="mx-1">·</span> 3 breathing exercises
-            <span className="mx-1">·</span> 21 published
+            {counts ? (
+              <>
+                {plural(counts.meditations, "meditation", "meditations")}
+                <span className="mx-1">·</span>
+                {plural(counts.breathing, "breathing exercise", "breathing exercises")}
+                <span className="mx-1">·</span>
+                {counts.published} published
+              </>
+            ) : (
+              <span className="inline-block h-4 w-64 rounded bg-stone-200/70 animate-pulse align-middle" />
+            )}
           </p>
         </div>
 
-        {/* Top Right Action Button */}
+        {/* Top Right Action Button (create flow comes with P2–P5) */}
         <div>
-          {activeTab === "meditation" ? (
+          {tab === "meditation" ? (
             <Link
               href="/dashboard/meditation/edit/1"
               className="inline-flex items-center gap-1.5 bg-[#22201E] text-white px-4 py-2 rounded-full text-xs font-medium hover:bg-[#33302C] transition-colors shadow-2xs cursor-pointer"
@@ -200,39 +363,8 @@ export default function MeditationAndBreathingPage() {
 
       {/* 2. Navigation Tabs */}
       <div className="border-b border-[#EAE5DD] flex items-center gap-8">
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab("meditation");
-            setSearchQuery("");
-          }}
-          className={cn(
-            "pb-3 text-sm font-semibold transition-colors flex items-center gap-2 relative cursor-pointer",
-            activeTab === "meditation"
-              ? "text-stone-900 border-b-2 border-[#D4704B] -mb-[1px]"
-              : "text-stone-400 hover:text-stone-700"
-          )}
-        >
-          <span>Meditation</span>
-          <span className="text-xs font-medium text-stone-400">24</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab("breathing");
-            setSearchQuery("");
-          }}
-          className={cn(
-            "pb-3 text-sm font-semibold transition-colors flex items-center gap-2 relative cursor-pointer",
-            activeTab === "breathing"
-              ? "text-stone-900 border-b-2 border-[#D4704B] -mb-[1px]"
-              : "text-stone-400 hover:text-stone-700"
-          )}
-        >
-          <span>Breathing</span>
-          <span className="text-xs font-medium text-stone-400">3</span>
-        </button>
+        {tabButton("meditation", "Meditation", counts?.meditations)}
+        {tabButton("breathing", "Breathing", counts?.breathing)}
       </div>
 
       {/* 3. Search and Filters Bar */}
@@ -241,14 +373,11 @@ export default function MeditationAndBreathingPage() {
         <div className="relative w-80">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-stone-400" />
           <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={
-              activeTab === "meditation"
-                ? "Search by title or narrator"
-                : "Search breathing exercises"
-            }
+            type="search"
+            value={searchInput}
+            maxLength={SEARCH_MAX}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder={tab === "meditation" ? "Search by title or narrator" : "Search breathing exercises"}
             className="w-full bg-white border border-[#E2DDD5] rounded-full pl-9 pr-4 py-2 text-xs text-stone-900 placeholder:text-stone-400 outline-none focus:border-[#D4704B] transition-colors shadow-2xs"
           />
         </div>
@@ -256,107 +385,127 @@ export default function MeditationAndBreathingPage() {
         {/* Right: Dropdowns & Status Pills */}
         <div className="flex items-center gap-3">
           {/* Category Dropdown (Meditation tab only) */}
-          {activeTab === "meditation" && (
+          {tab === "meditation" && (
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setCategoryDropdownOpen(!categoryDropdownOpen)}
+                aria-expanded={categoryDropdownOpen}
                 className="inline-flex items-center gap-2 bg-white border border-[#E2DDD5] rounded-full px-3.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 transition-colors shadow-2xs cursor-pointer"
               >
-                <span>
-                  {categoryFilter === "all"
-                    ? "All categories"
-                    : categoryFilter}
-                </span>
+                <span>{categoryLabel}</span>
                 <ChevronDown className="size-3.5 text-stone-400" />
               </button>
 
               {categoryDropdownOpen && (
-                <div className="absolute right-0 mt-2 w-44 bg-white border border-[#EAE5DD] rounded-xl shadow-lg py-1.5 z-20">
-                  {[
-                    { label: "All categories", value: "all" },
-                    { label: "For sleep", value: "For sleep" },
-                    { label: "For mornings", value: "For mornings" },
-                    { label: "Calm down", value: "Calm down" },
-                    { label: "Overthinking", value: "Overthinking" },
-                  ].map((cat) => (
-                    <button
-                      key={cat.value}
-                      type="button"
-                      onClick={() => {
-                        setCategoryFilter(cat.value);
-                        setCategoryDropdownOpen(false);
-                      }}
-                      className={cn(
-                        "w-full text-left px-3.5 py-2 text-xs transition-colors flex items-center justify-between",
-                        categoryFilter === cat.value
-                          ? "bg-[#F3EFEA] font-semibold text-stone-900"
-                          : "text-stone-600 hover:bg-stone-50"
-                      )}
-                    >
-                      {cat.label}
-                      {categoryFilter === cat.value && (
-                        <Check className="size-3 text-[#D4704B]" />
-                      )}
-                    </button>
-                  ))}
-                </div>
+                <>
+                  {/* Click outside closes the menu */}
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    tabIndex={-1}
+                    className="fixed inset-0 z-10 cursor-default"
+                    onClick={() => setCategoryDropdownOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-2 w-52 max-h-72 overflow-y-auto bg-white border border-[#EAE5DD] rounded-xl shadow-lg py-1.5 z-20">
+                    {[{ id: "", name: "All categories" }, ...(categoryList ?? [])].map((cat) => (
+                      <button
+                        key={cat.id || "all"}
+                        type="button"
+                        onClick={() => {
+                          setCategoryDropdownOpen(false);
+                          if (cat.id !== category) navigate({ category: cat.id, page: 1 });
+                        }}
+                        className={cn(
+                          "w-full text-left px-3.5 py-2 text-xs transition-colors flex items-center justify-between cursor-pointer",
+                          category === cat.id
+                            ? "bg-[#F3EFEA] font-semibold text-stone-900"
+                            : "text-stone-600 hover:bg-stone-50"
+                        )}
+                      >
+                        <span className="truncate">{cat.name}</span>
+                        {category === cat.id && <Check className="size-3 text-[#D4704B] shrink-0" />}
+                      </button>
+                    ))}
+                    {categories.isLoading && !categoryList && (
+                      <p className="px-3.5 py-2 text-xs text-stone-400">Loading categories…</p>
+                    )}
+                    {!!categories.error && !categoryList && (
+                      <button
+                        type="button"
+                        onClick={categories.refetch}
+                        className="w-full text-left px-3.5 py-2 text-xs text-[#C2553A] hover:bg-stone-50 cursor-pointer"
+                      >
+                        Couldn&apos;t load categories. Retry
+                      </button>
+                    )}
+                  </div>
+                </>
               )}
             </div>
           )}
 
           {/* Status Pills Segmented Control */}
           <div className="flex items-center bg-[#F1ECE5] p-0.5 rounded-full border border-stone-200/50">
-            {(["all", "published", "draft"] as StatusFilter[]).map((status) => (
+            {STATUS_FILTERS.map((value) => (
               <button
-                key={status}
+                key={value}
                 type="button"
-                onClick={() => setStatusFilter(status)}
+                onClick={() => value !== status && navigate({ status: value, page: 1 })}
+                aria-pressed={status === value}
                 className={cn(
                   "px-3 py-1 rounded-full text-xs font-medium capitalize transition-all cursor-pointer",
-                  statusFilter === status
+                  status === value
                     ? "bg-white text-stone-900 shadow-2xs font-semibold"
                     : "text-stone-500 hover:text-stone-800"
                 )}
               >
-                {status}
+                {value}
               </button>
             ))}
           </div>
         </div>
       </div>
 
-      {/* 4. Multi-select Bulk Actions Banner (appears when items are selected) */}
-      <BulkActionBar
-        selectedCount={selectedIds.length}
-        onPublish={handleBulkPublish}
-        onUnpublish={handleBulkUnpublish}
-        onDelete={handleBulkDelete}
-        onClear={() => setSelectedIds([])}
-      />
+      {/* 4. Bulk actions: selection works, actions arrive with P6 */}
+      <BulkActionBar selectedCount={selectedIds.length} disabled onClear={() => setSelectedIds([])} />
 
       {/* 5. Main Table Container */}
       <div className="bg-white rounded-2xl border border-[#EAE5DD] shadow-2xs overflow-hidden">
-        {activeTab === "meditation" ? (
-          /* ================= Meditation Table ================= */
-          <div className="overflow-x-auto">
+        {list.error ? (
+          <div className="p-8 text-center space-y-3">
+            <p className="text-sm font-semibold text-stone-900">
+              Couldn&apos;t load {tab === "meditation" ? "meditations" : "breathing exercises"}
+            </p>
+            <p className="text-xs text-stone-500">{errorMessage(list.error)}</p>
+            <button
+              type="button"
+              onClick={list.refetch}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
+            >
+              <RotateCw className="size-3.5" />
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className={cn("overflow-x-auto transition-opacity", isRefreshing && "opacity-60")} aria-busy={list.isLoading}>
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-[#F0ECE5] text-[11px] font-semibold tracking-wider text-stone-400 uppercase bg-[#FAF8F5]/50">
-                  <th className="py-3 px-4 w-10 text-center">
-                    <input
-                      type="checkbox"
-                      checked={
-                        filteredMeditations.length > 0 &&
-                        selectedIds.length === filteredMeditations.length
-                      }
-                      onChange={handleToggleSelectAll}
-                      className="size-4 accent-[#22201E] rounded cursor-pointer"
-                    />
-                  </th>
-                  <th className="py-3 px-4 font-semibold">MEDITATION</th>
-                  <th className="py-3 px-4 font-semibold">CATEGORY</th>
-                  <th className="py-3 px-4 font-semibold">DURATION</th>
+                  {checkboxHeader}
+                  {tab === "meditation" ? (
+                    <>
+                      <th className="py-3 px-4 font-semibold">MEDITATION</th>
+                      <th className="py-3 px-4 font-semibold">CATEGORY</th>
+                      <th className="py-3 px-4 font-semibold">DURATION</th>
+                    </>
+                  ) : (
+                    <>
+                      <th className="py-3 px-4 font-semibold">EXERCISE</th>
+                      <th className="py-3 px-4 font-semibold">PATTERN</th>
+                      <th className="py-3 px-4 font-semibold">DURATIONS</th>
+                    </>
+                  )}
                   <th className="py-3 px-4 font-semibold">STATUS</th>
                   <th className="py-3 px-4 font-semibold">PLACEMENT</th>
                   <th className="py-3 px-4 font-semibold">UPDATED</th>
@@ -364,35 +513,43 @@ export default function MeditationAndBreathingPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F3EFE9]">
-                {filteredMeditations.map((row) => {
-                  const isSelected = selectedIds.includes(row.id);
-                  return (
+                {showSkeleton &&
+                  Array.from({ length: 5 }, (_, i) => (
+                    <tr key={i} className="animate-pulse">
+                      <td className="py-3.5 px-4" />
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center gap-3">
+                          <div className="size-9 rounded-lg bg-stone-200/70" />
+                          <div className="space-y-1.5">
+                            <div className="h-3 w-40 rounded bg-stone-200/70" />
+                            <div className="h-2.5 w-24 rounded bg-stone-100" />
+                          </div>
+                        </div>
+                      </td>
+                      {Array.from({ length: 5 }, (_, j) => (
+                        <td key={j} className="py-3.5 px-4">
+                          <div className="h-3 w-16 rounded bg-stone-100" />
+                        </td>
+                      ))}
+                      <td className="py-3.5 px-4" />
+                    </tr>
+                  ))}
+
+                {tab === "meditation" &&
+                  meditationRows.map((row) => (
                     <tr
                       key={row.id}
                       className={cn(
                         "hover:bg-[#FAF8F5]/80 transition-colors group",
-                        isSelected && "bg-[#FAF8F5]/60"
+                        selectedIds.includes(row.id) && "bg-[#FAF8F5]/60"
                       )}
                     >
-                      {/* Checkbox */}
-                      <td className="py-3.5 px-4 text-center">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => handleToggleSelect(row.id)}
-                          className="size-4 accent-[#22201E] rounded cursor-pointer"
-                        />
-                      </td>
+                      {rowCheckbox(row.id, row.title)}
 
                       {/* Meditation details */}
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3">
-                          <div
-                            className="size-9 rounded-lg shrink-0 shadow-2xs"
-                            style={{
-                              background: `linear-gradient(135deg, ${row.gradient.from}, ${row.gradient.to})`,
-                            }}
-                          />
+                          <CoverTile key={row.coverUrl ?? "none"} id={row.id} url={row.coverUrl} />
                           <div>
                             <Link
                               href={`/dashboard/meditation/edit/${row.id}`}
@@ -400,127 +557,47 @@ export default function MeditationAndBreathingPage() {
                             >
                               {row.title}
                             </Link>
-                            <p className="text-xs text-stone-400 mt-0.5">
-                              {row.author}
-                            </p>
+                            <p className="text-xs text-stone-400 mt-0.5">{row.narratorName || "—"}</p>
                           </div>
                         </div>
                       </td>
 
                       {/* Category */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <CategoryBadge category={row.category} />
+                        {row.category ? (
+                          <CategoryBadge category={row.category.name} />
+                        ) : (
+                          <span className="text-stone-400 font-medium">—</span>
+                        )}
                       </td>
 
                       {/* Duration */}
                       <td className="py-3.5 px-4 whitespace-nowrap text-stone-600 text-xs font-mono">
-                        {row.duration}
+                        {formatDuration(row.durationSeconds)}
                       </td>
 
-                      {/* Status */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <StatusBadge status={row.status}>
-                          {row.status === "published" ? "Published" : "Draft"}
-                        </StatusBadge>
-                      </td>
-
-                      {/* Placement */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <PlacementBadge placement={row.placement} />
-                      </td>
-
-                      {/* Updated */}
-                      <td className="py-3.5 px-4 whitespace-nowrap text-xs text-stone-400">
-                        {row.updated}
-                      </td>
-
-                      {/* Action */}
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          className="p-1 rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
-                        >
-                          <MoreHorizontal className="size-4" />
-                        </button>
-                      </td>
+                      {statusCell(row)}
+                      {placementCell(row)}
+                      {updatedCell(row)}
+                      {rowActions}
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          /* ================= Breathing Table ================= */
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-[#F0ECE5] text-[11px] font-semibold tracking-wider text-stone-400 uppercase bg-[#FAF8F5]/50">
-                  <th className="py-3 px-4 w-10 text-center">
-                    <input
-                      type="checkbox"
-                      checked={
-                        filteredBreathing.length > 0 &&
-                        selectedIds.length === filteredBreathing.length
-                      }
-                      onChange={handleToggleSelectAll}
-                      className="size-4 accent-[#22201E] rounded cursor-pointer"
-                    />
-                  </th>
-                  <th className="py-3 px-4 font-semibold">EXERCISE</th>
-                  <th className="py-3 px-4 font-semibold">PATTERN</th>
-                  <th className="py-3 px-4 font-semibold">DURATIONS</th>
-                  <th className="py-3 px-4 font-semibold">STATUS</th>
-                  <th className="py-3 px-4 font-semibold">PLACEMENT</th>
-                  <th className="py-3 px-4 font-semibold">UPDATED</th>
-                  <th className="py-3 px-4 text-right"></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#F3EFE9]">
-                {filteredBreathing.map((row) => {
-                  const isSelected = selectedIds.includes(row.id);
-                  return (
+                  ))}
+
+                {tab === "breathing" &&
+                  breathingRows.map((row) => (
                     <tr
                       key={row.id}
                       className={cn(
                         "hover:bg-[#FAF8F5]/80 transition-colors group",
-                        isSelected && "bg-[#FAF8F5]/60"
+                        selectedIds.includes(row.id) && "bg-[#FAF8F5]/60"
                       )}
                     >
-                      {/* Checkbox */}
-                      <td className="py-3.5 px-4 text-center">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => handleToggleSelect(row.id)}
-                          className="size-4 accent-[#22201E] rounded cursor-pointer"
-                        />
-                      </td>
+                      {rowCheckbox(row.id, row.title)}
 
                       {/* Exercise info */}
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3">
-                          <div
-                            className="size-9 rounded-lg flex items-center justify-center shrink-0 shadow-2xs"
-                            style={{
-                              backgroundColor: row.iconBg,
-                              color: row.iconColor,
-                            }}
-                          >
-                            {/* Concentric rings icon representing breathing */}
-                            <svg
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              className="size-5"
-                            >
-                              <circle cx="12" cy="12" r="9" opacity="0.3" />
-                              <circle cx="12" cy="12" r="5" />
-                              <circle cx="12" cy="12" r="1.5" fill="currentColor" />
-                            </svg>
-                          </div>
+                          <BreathingIconTile key={row.iconUrl ?? "none"} id={row.id} url={row.iconUrl} />
                           <div>
                             <Link
                               href={`/dashboard/breathing/edit/${row.id}`}
@@ -528,94 +605,170 @@ export default function MeditationAndBreathingPage() {
                             >
                               {row.title}
                             </Link>
-                            <p className="text-xs text-stone-400 mt-0.5">
-                              {row.subtitle}
-                            </p>
+                            <p className="text-xs text-stone-400 mt-0.5">{row.subtitle || "—"}</p>
                           </div>
                         </div>
                       </td>
 
                       {/* Pattern pill */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-[#F1ECE6] text-[#44403C]">
-                          {row.pattern}
-                        </span>
+                        {row.pattern ? (
+                          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-[#F1ECE6] text-[#44403C]">
+                            {row.pattern.text}
+                          </span>
+                        ) : (
+                          <span className="text-stone-400 font-medium">—</span>
+                        )}
                       </td>
 
                       {/* Durations */}
                       <td className="py-3.5 px-4 whitespace-nowrap text-stone-600 text-xs">
-                        {row.durations}
+                        {formatSessionLengths(row.sessionLengthsMinutes)}
                       </td>
 
-                      {/* Status */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <StatusBadge status={row.status}>
-                          {row.status === "published" ? "Published" : "Draft"}
-                        </StatusBadge>
-                      </td>
-
-                      {/* Placement */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <PlacementBadge placement={row.placement} />
-                      </td>
-
-                      {/* Updated */}
-                      <td className="py-3.5 px-4 whitespace-nowrap text-xs text-stone-400">
-                        {row.updated}
-                      </td>
-
-                      {/* Actions */}
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          className="p-1 rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
-                        >
-                          <MoreHorizontal className="size-4" />
-                        </button>
-                      </td>
+                      {statusCell(row)}
+                      {placementCell(row)}
+                      {updatedCell(row)}
+                      {rowActions}
                     </tr>
-                  );
-                })}
+                  ))}
               </tbody>
             </table>
+
+            {/* Empty state */}
+            {sameTab && rowCount === 0 && !list.isLoading && (
+              <div className="p-10 text-center space-y-2 border-t border-[#F0ECE5]">
+                {hasFilters ? (
+                  <>
+                    <p className="text-sm font-semibold text-stone-900">No results match these filters</p>
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="text-xs font-semibold text-[#D4704B] hover:underline cursor-pointer"
+                    >
+                      Clear filters
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-sm font-semibold text-stone-900">
+                    {tab === "meditation" ? "No meditations yet" : "No breathing exercises yet"}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
 
         {/* 6. Pagination Footer */}
-        <div className="p-4 flex items-center justify-between border-t border-[#F0ECE5] text-xs text-stone-500">
-          <div>
-            {activeTab === "meditation"
-              ? "Showing 1–8 of 24"
-              : `Showing ${filteredBreathing.length} of ${filteredBreathing.length}`}
-          </div>
+        {!list.error && (
+          <div className="p-4 flex items-center justify-between border-t border-[#F0ECE5] text-xs text-stone-500">
+            <div>
+              {!meta ? (
+                <span className="inline-block h-3 w-28 rounded bg-stone-100 animate-pulse align-middle" />
+              ) : meta.total === 0 ? (
+                "0 results"
+              ) : (
+                `Showing ${from}–${to} of ${meta.total}`
+              )}
+            </div>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              className="size-7 rounded-md bg-[#22201E] text-white flex items-center justify-center font-semibold text-xs shadow-2xs cursor-pointer"
-            >
-              1
-            </button>
-            {activeTab === "meditation" && (
-              <>
+            {totalPage > 1 && (
+              <nav className="flex items-center gap-1.5" aria-label="Pagination">
                 <button
                   type="button"
-                  className="size-7 rounded-md border border-[#E2DDD5] text-stone-700 hover:bg-stone-50 flex items-center justify-center font-medium text-xs transition-colors cursor-pointer"
+                  onClick={() => navigate({ page: page - 1 })}
+                  disabled={page <= 1}
+                  aria-label="Previous page"
+                  className="size-7 rounded-md border border-[#E2DDD5] text-stone-700 hover:bg-stone-50 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  2
+                  <ChevronLeft className="size-3.5" />
                 </button>
+                {pageItems(page, totalPage).map((item, i) =>
+                  item === "gap" ? (
+                    <span key={`gap-${i}`} className="px-1 text-stone-400">
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => item !== page && navigate({ page: item })}
+                      aria-current={item === page ? "page" : undefined}
+                      className={cn(
+                        "size-7 rounded-md flex items-center justify-center text-xs transition-colors cursor-pointer",
+                        item === page
+                          ? "bg-[#22201E] text-white font-semibold shadow-2xs"
+                          : "border border-[#E2DDD5] text-stone-700 hover:bg-stone-50 font-medium"
+                      )}
+                    >
+                      {item}
+                    </button>
+                  )
+                )}
                 <button
                   type="button"
-                  className="size-7 rounded-md border border-[#E2DDD5] text-stone-700 hover:bg-stone-50 flex items-center justify-center font-medium text-xs transition-colors cursor-pointer"
+                  onClick={() => navigate({ page: page + 1 })}
+                  disabled={page >= totalPage}
+                  aria-label="Next page"
+                  className="size-7 rounded-md border border-[#E2DDD5] text-stone-700 hover:bg-stone-50 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  3
+                  <ChevronRight className="size-3.5" />
                 </button>
-              </>
+              </nav>
             )}
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
 }
 
+// Cover image, or the design's gradient tile when there's none (or it fails to load).
+function CoverTile({ id, url }: { id: string; url: string | null }) {
+  const [failed, setFailed] = useState(false);
+  if (url && !failed) {
+    return (
+      // Media storage URL (any origin), so no next/image.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={url}
+        alt=""
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="size-9 rounded-lg shrink-0 shadow-2xs object-cover bg-stone-100"
+      />
+    );
+  }
+  return <div className="size-9 rounded-lg shrink-0 shadow-2xs" style={{ background: fallbackGradient(id) }} />;
+}
+
+// Uploaded icon, or the default concentric-rings glyph.
+function BreathingIconTile({ id, url }: { id: string; url: string | null }) {
+  const [failed, setFailed] = useState(false);
+  const theme = fallbackIconTheme(id);
+  return (
+    <div
+      className="size-9 rounded-lg flex items-center justify-center shrink-0 shadow-2xs overflow-hidden"
+      style={{ backgroundColor: theme.bg, color: theme.color }}
+    >
+      {url && !failed ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={url} alt="" loading="lazy" onError={() => setFailed(true)} className="size-6 object-contain" />
+      ) : (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="size-5"
+        >
+          <circle cx="12" cy="12" r="9" opacity="0.3" />
+          <circle cx="12" cy="12" r="5" />
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+        </svg>
+      )}
+    </div>
+  );
+}

@@ -7,6 +7,8 @@ interface BulkActionBarProps {
   onUnpublish?: () => void;
   onDelete?: () => void;
   onClear?: () => void;
+  // Actions are shown but not clickable ("Coming soon"); Clear selection still works.
+  disabled?: boolean;
   className?: string;
 }
 
@@ -16,9 +18,13 @@ export function BulkActionBar({
   onUnpublish,
   onDelete,
   onClear,
+  disabled = false,
   className,
 }: BulkActionBarProps) {
   if (selectedCount <= 0) return null;
+
+  const actionProps = disabled ? { disabled: true, title: "Coming soon" } : {};
+  const disabledStyle = "disabled:opacity-40 disabled:cursor-not-allowed";
 
   return (
     <div
@@ -35,7 +41,8 @@ export function BulkActionBar({
         <button
           type="button"
           onClick={onPublish}
-          className="text-stone-300 hover:text-white transition-colors cursor-pointer"
+          {...actionProps}
+          className={cn("text-stone-300 enabled:hover:text-white transition-colors cursor-pointer", disabledStyle)}
         >
           Publish
         </button>
@@ -43,7 +50,8 @@ export function BulkActionBar({
         <button
           type="button"
           onClick={onUnpublish}
-          className="text-stone-300 hover:text-white transition-colors cursor-pointer"
+          {...actionProps}
+          className={cn("text-stone-300 enabled:hover:text-white transition-colors cursor-pointer", disabledStyle)}
         >
           Unpublish
         </button>
@@ -51,7 +59,8 @@ export function BulkActionBar({
         <button
           type="button"
           onClick={onDelete}
-          className="text-[#E56B55] hover:text-[#f07b66] transition-colors cursor-pointer"
+          {...actionProps}
+          className={cn("text-[#E56B55] enabled:hover:text-[#f07b66] transition-colors cursor-pointer", disabledStyle)}
         >
           Delete
         </button>
@@ -67,4 +76,3 @@ export function BulkActionBar({
     </div>
   );
 }
-
