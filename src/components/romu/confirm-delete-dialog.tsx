@@ -1,21 +1,30 @@
 "use client";
 
+import type React from "react";
 import { useEffect, useId } from "react";
+import { cn } from "@/lib/utils";
 
-// Practice delete is a soft delete with no restore in the Studio, so it asks
-// first. Escape and the backdrop cancel, except while the request runs.
+// Asks before a destructive or account-level action (practice delete, user
+// block/unblock). Escape and the backdrop cancel, except while the request
+// runs. Defaults keep the original "Delete" wording.
 export function ConfirmDeleteDialog({
   title,
   description,
   busy,
   onCancel,
   onConfirm,
+  confirmLabel = "Delete",
+  busyLabel = "Deleting…",
+  tone = "danger",
 }: {
   title: string;
-  description: string;
+  description: React.ReactNode;
   busy: boolean;
   onCancel: () => void;
   onConfirm: () => void;
+  confirmLabel?: string;
+  busyLabel?: string;
+  tone?: "danger" | "neutral";
 }) {
   const titleId = useId();
   const descId = useId();
@@ -46,9 +55,9 @@ export function ConfirmDeleteDialog({
           <h2 id={titleId} className="text-lg font-bold text-stone-900 leading-tight break-words">
             {title}
           </h2>
-          <p id={descId} className="text-xs text-stone-500 mt-1.5 leading-relaxed">
+          <div id={descId} className="text-xs text-stone-500 mt-1.5 leading-relaxed">
             {description}
-          </p>
+          </div>
         </div>
         <div className="pt-3 border-t border-[#F0ECE5] flex items-center justify-end gap-2.5">
           <button
@@ -64,9 +73,12 @@ export function ConfirmDeleteDialog({
             type="button"
             onClick={onConfirm}
             disabled={busy}
-            className="px-5 py-2 rounded-full bg-[#E56B55] text-white text-xs font-semibold hover:bg-[#d65c47] transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className={cn(
+              "px-5 py-2 rounded-full text-white text-xs font-semibold transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+              tone === "danger" ? "bg-[#E56B55] hover:bg-[#d65c47]" : "bg-[#22201E] hover:bg-[#383430]"
+            )}
           >
-            {busy ? "Deleting…" : "Delete"}
+            {busy ? busyLabel : confirmLabel}
           </button>
         </div>
       </div>

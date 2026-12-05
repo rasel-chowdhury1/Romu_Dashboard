@@ -275,3 +275,54 @@ export interface PracticeWriteResult {
   practice: StudioPracticeDetail;
   replacedFeatured: { id: string; title: string } | null;
 }
+
+// ---- People → Users (/admin/users) ----
+
+export type AdminUserStatus = "active" | "blocked";
+
+export type AdminUsersSortField = "createdAt" | "lastActiveAt" | "name" | "email";
+export type AdminUsersSort = AdminUsersSortField | `-${AdminUsersSortField}`;
+
+// U1 row: a fixed allow-list on the server. No subscription data yet (B4).
+export interface AdminUserRow {
+  id: string;
+  name: string; // "" when not set
+  email: string;
+  emailVerifiedAt: string | null;
+  avatarUrl: string | null; // ready-to-use public URL
+  language: string;
+  timezone: string;
+  country: string | null; // ISO 3166-1 alpha-2
+  onboardingGoal: string | null;
+  status: AdminUserStatus;
+  blockedAt: string | null;
+  lastActiveAt: string | null;
+  createdAt: string | null;
+  stats: {
+    currentStreak: number; // effective: 0 once a day was missed
+    bestStreak: number;
+    lastPracticeDate: string | null;
+    totalSessions: number;
+    totalSeconds: number;
+  };
+}
+
+export interface AdminUsersQuery {
+  searchTerm?: string;
+  status?: AdminUserStatus;
+  sort?: AdminUsersSort;
+  page?: number;
+  limit?: number;
+}
+
+export interface AdminUserList {
+  users: AdminUserRow[];
+  meta: PageMeta;
+}
+
+// U2 response.
+export interface AdminUserStatusResult {
+  id: string;
+  status: AdminUserStatus;
+  blockedAt: string | null;
+}

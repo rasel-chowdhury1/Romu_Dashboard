@@ -28,6 +28,7 @@ import { categoriesApi } from "@/lib/api/categories";
 import { practicesApi } from "@/lib/api/practices";
 import { errorMessage, toastApiError } from "@/lib/api/errors";
 import { formatRelativeTime } from "@/lib/format-relative-time";
+import { pageItems } from "@/lib/page-items";
 import {
   formatDuration,
   formatSessionLengths,
@@ -87,18 +88,6 @@ function toQueryString(s: ListState): string {
   return params.toString();
 }
 
-// 1 … 4 5 6 … 12
-function pageItems(current: number, total: number): (number | "gap")[] {
-  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
-  const from = Math.max(2, Math.min(current - 1, total - 4));
-  const to = Math.min(total - 1, Math.max(current + 1, 5));
-  const items: (number | "gap")[] = [1];
-  if (from > 2) items.push("gap");
-  for (let p = from; p <= to; p++) items.push(p);
-  if (to < total - 1) items.push("gap");
-  items.push(total);
-  return items;
-}
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
