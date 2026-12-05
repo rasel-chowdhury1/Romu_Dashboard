@@ -4,9 +4,6 @@ import React, { useState } from "react";
 import {
   Eye,
   EyeOff,
-  ChevronDown,
-  Info,
-  Check,
   LogOut,
   KeyRound,
 } from "lucide-react";
@@ -16,6 +13,7 @@ import { useAuth } from "@/components/auth/auth-provider";
 import { settingsApi } from "@/lib/api/settings";
 import { toastApiError } from "@/lib/api/errors";
 import { formatLastSignIn } from "@/lib/format-date";
+import { SubscriptionPlansCard } from "@/components/romu/subscription-plans-card";
 import type { UpdateProfileInput } from "@/types/api";
 
 export default function SettingsPage() {
@@ -40,29 +38,10 @@ export default function SettingsPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
 
-  // Subscription Plans Form States
-  const [monthlyPrice, setMonthlyPrice] = useState("11.99");
-  const [yearlyPrice, setYearlyPrice] = useState("59.99");
-  const [freeTrialDuration, setFreeTrialDuration] = useState("7 days");
-  const [trialDropdownOpen, setTrialDropdownOpen] = useState(false);
-  const [isSavingPlans, setIsSavingPlans] = useState(false);
-
   // Sign out confirmation modal
   const [showSignOutModal, setShowSignOutModal] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const lastSignIn = formatLastSignIn(admin?.lastLoginAt, admin?.lastLoginCity);
-
-  // Dynamic monthly equivalent for yearly price
-  const yearlyNumeric = parseFloat(yearlyPrice.replace(/[^0-9.]/g, "")) || 0;
-  const monthlyEquivalent =
-    yearlyNumeric > 0 ? (yearlyNumeric / 12).toFixed(2) : "5.00";
-
-  // Calculate discount percentage vs 12x monthly price
-  const monthlyNumeric = parseFloat(monthlyPrice.replace(/[^0-9.]/g, "")) || 0;
-  const discountPct =
-    monthlyNumeric > 0 && yearlyNumeric > 0
-      ? Math.round((1 - yearlyNumeric / (monthlyNumeric * 12)) * 100)
-      : 58;
 
   // Password strength calculation
   const getPasswordStrength = () => {
@@ -167,15 +146,6 @@ export default function SettingsPage() {
     } finally {
       setIsUpdatingPassword(false);
     }
-  };
-
-  const handleSavePlans = (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSavingPlans(true);
-    setTimeout(() => {
-      setIsSavingPlans(false);
-      toast.success("Subscription plans saved successfully");
-    }, 400);
   };
 
   // AuthGate sends the admin to /sign-in once the session is cleared.
@@ -410,144 +380,8 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        {/* ================= Right Column: Subscription Plans (5 cols) ================= */}
-        <div className="md:col-span-5 bg-white rounded-2xl border border-[#EAE5DD] p-6 shadow-2xs space-y-5">
-          <div>
-            <h2 className="text-base font-bold text-stone-900 leading-tight">
-              Subscription plans
-            </h2>
-            <p className="text-xs text-stone-400 mt-0.5">
-              Prices shown on the paywall
-            </p>
-          </div>
-
-          <form onSubmit={handleSavePlans} className="space-y-4">
-            {/* Plan 1: Monthly */}
-            <div className="bg-[#FAF8F5] border border-[#EAE5DD] rounded-2xl p-4.5 space-y-2">
-              <span className="text-xs font-bold text-stone-900 block">
-                Monthly
-              </span>
-
-              <div className="flex items-center gap-3">
-                <div className="relative w-32">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-stone-900">
-                    €
-                  </span>
-                  <input
-                    type="text"
-                    value={monthlyPrice}
-                    onChange={(e) => setMonthlyPrice(e.target.value)}
-                    className="w-full bg-white border border-[#E2DDD5] rounded-xl pl-7 pr-3 py-2 text-sm font-bold text-stone-900 outline-none focus:border-[#D4704B] transition-colors shadow-2xs"
-                  />
-                </div>
-                <span className="text-xs text-stone-500">per month</span>
-              </div>
-
-              <p className="text-[11px] text-stone-400 font-mono pt-1">
-                Product ID <span className="text-stone-500">romu_monthly</span>
-              </p>
-            </div>
-
-            {/* Plan 2: Yearly (Highlighted card) */}
-            <div className="bg-white border-2 border-stone-800 rounded-2xl p-4.5 space-y-2 shadow-2xs">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-stone-900">Yearly</span>
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F9EDE4] text-[#B2533B]">
-                  SAVE {discountPct > 0 ? `${discountPct}%` : "58%"}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <div className="relative w-32">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-stone-900">
-                    €
-                  </span>
-                  <input
-                    type="text"
-                    value={yearlyPrice}
-                    onChange={(e) => setYearlyPrice(e.target.value)}
-                    className="w-full bg-white border border-[#E2DDD5] rounded-xl pl-7 pr-3 py-2 text-sm font-bold text-stone-900 outline-none focus:border-[#D4704B] transition-colors shadow-2xs"
-                  />
-                </div>
-                <span className="text-xs text-stone-500">
-                  per year <span className="mx-1">·</span> €{monthlyEquivalent} / month
-                </span>
-              </div>
-
-              <p className="text-[11px] text-stone-400 font-mono pt-1">
-                Product ID <span className="text-stone-500">romu_yearly</span>
-              </p>
-            </div>
-
-            {/* Warning Alert Notice */}
-            <div className="bg-[#FEF7E8] border border-[#FCE3B4] rounded-xl p-3 flex items-start gap-2.5 text-xs text-[#7A4E15]">
-              <Info className="size-4 shrink-0 text-[#9E641B] mt-0.5" />
-              <p className="leading-snug">
-                Changing a price here updates the paywall text only. The real price must also be changed in App Store Connect and Google Play Console.
-              </p>
-            </div>
-
-            {/* Free Trial selector */}
-            <div className="space-y-1.5 pt-1">
-              <span className="text-xs font-bold text-stone-900 block">
-                Free trial
-              </span>
-              <div className="flex items-center gap-3">
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setTrialDropdownOpen(!trialDropdownOpen)}
-                    className="w-32 inline-flex items-center justify-between bg-[#FAF8F5] border border-[#E2DDD5] rounded-xl px-3.5 py-2 text-xs font-semibold text-stone-800 hover:bg-white transition-colors cursor-pointer"
-                  >
-                    <span>{freeTrialDuration}</span>
-                    <ChevronDown className="size-3.5 text-stone-400" />
-                  </button>
-
-                  {trialDropdownOpen && (
-                    <div className="absolute left-0 bottom-full mb-1 w-32 bg-white border border-[#EAE5DD] rounded-xl shadow-lg py-1 z-20">
-                      {["3 days", "7 days", "14 days", "30 days"].map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          onClick={() => {
-                            setFreeTrialDuration(d);
-                            setTrialDropdownOpen(false);
-                          }}
-                          className={cn(
-                            "w-full text-left px-3.5 py-1.5 text-xs transition-colors flex items-center justify-between",
-                            freeTrialDuration === d
-                              ? "bg-[#F3EFEA] font-semibold text-stone-900"
-                              : "text-stone-600 hover:bg-stone-50"
-                          )}
-                        >
-                          {d}
-                          {freeTrialDuration === d && (
-                            <Check className="size-3 text-[#D4704B]" />
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <span className="text-xs text-stone-500">
-                  Applies to both plans.
-                </span>
-              </div>
-            </div>
-
-            {/* Save plans button */}
-            <div className="pt-2 flex justify-end">
-              <button
-                type="submit"
-                disabled={isSavingPlans}
-                className="px-5 py-2 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
-              >
-                {isSavingPlans ? "Saving..." : "Save plans"}
-              </button>
-            </div>
-          </form>
-        </div>
+        {/* ================= Right Column: Subscription Plans (5 cols, read-only, B3) ================= */}
+        <SubscriptionPlansCard />
       </div>
 
       {/* 3. Bottom Row: Signed In & Sign out Card */}

@@ -326,3 +326,25 @@ export interface AdminUserStatusResult {
   status: AdminUserStatus;
   blockedAt: string | null;
 }
+
+// S4 (GET /admin/settings/plans): static server config, read-only (B3). The
+// real prices are set in App Store Connect and Google Play Console.
+export type PlanPeriod = "month" | "year";
+
+export interface SubscriptionPlan {
+  plan: "monthly" | "yearly";
+  productId: string;
+  price: number; // major units in the catalog currency, e.g. 11.99
+  period: PlanPeriod;
+  apple: { productId: string };
+  google: { productId: string; basePlanId: string; freeTrialOfferId: string };
+  pricePerMonth?: number; // yearly only
+  savePercent?: number; // yearly only, vs 12 × monthly
+}
+
+export interface SubscriptionPlans {
+  currency: string; // ISO 4217, e.g. "EUR"
+  trialDays: number; // applies to both plans
+  editable: false;
+  plans: SubscriptionPlan[];
+}

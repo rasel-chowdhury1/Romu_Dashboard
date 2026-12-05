@@ -1,7 +1,7 @@
-import type { Admin, UpdateProfileInput } from "@/types/api";
+import type { Admin, SubscriptionPlans, UpdateProfileInput } from "@/types/api";
 import { apiRequest, setAccessToken } from "./client";
 
-// Settings → profile and password (/admin/settings/*).
+// Settings → profile, password and plans (/admin/settings/*).
 export const settingsApi = {
   async getProfile(): Promise<Admin> {
     return (await apiRequest<Admin>("/admin/settings/profile")).data;
@@ -20,5 +20,10 @@ export const settingsApi = {
       body: { currentPassword, newPassword },
     });
     setAccessToken(data.accessToken);
+  },
+
+  // Read-only (B3): static server config, no write endpoint.
+  async getPlans(signal?: AbortSignal): Promise<SubscriptionPlans> {
+    return (await apiRequest<SubscriptionPlans>("/admin/settings/plans", { signal })).data;
   },
 };
