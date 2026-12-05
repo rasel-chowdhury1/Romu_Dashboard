@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { toast } from "sonner";
 import {
   Plus,
   ChevronRight,
@@ -10,92 +11,88 @@ import {
   Sun,
   UploadCloud,
   X,
+  RotateCw,
 } from "lucide-react";
-import { INITIAL_CATEGORIES, CategoryItem } from "@/lib/romu-data";
+import type { Category, CategoryInput } from "@/types/api";
+import { categoriesApi } from "@/lib/api/categories";
+import { errorMessage, toastApiError } from "@/lib/api/errors";
+import { useApiQuery } from "@/hooks/use-api-query";
+import { ROMU_COLORS } from "@/lib/colors";
 import { cn } from "@/lib/utils";
 
+// Server limits (studioCategory.validation).
+const NAME_MAX = 20;
+const DESCRIPTION_MAX = 60;
+
+const COMING_SOON = "Coming soon";
+const DEFAULT_TILE_BG = "#F3EFEA";
+const DEFAULT_GLYPH = "#574A3D";
+
+// Fallback glyphs for categories without an uploaded icon.
+const FALLBACK_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  "calm-down": Sprout,
+  overthinking: Headphones,
+  "for-sleep": Moon,
+  "for-mornings": Sun,
+};
+
+const glyphColor = (slug: string) =>
+  (ROMU_COLORS.categories as Record<string, { text: string }>)[slug]?.text ?? DEFAULT_GLYPH;
+
+function CategoryIconTile({ category, size }: { category: Category; size: "md" | "sm" }) {
+  const Fallback = FALLBACK_ICONS[category.slug] ?? Sun;
+  return (
+    <div
+      className={cn(
+        "rounded-full flex items-center justify-center shrink-0 overflow-hidden",
+        size === "md" ? "size-11 shadow-2xs" : "size-9"
+      )}
+      style={{ backgroundColor: category.color ?? DEFAULT_TILE_BG, color: glyphColor(category.slug) }}
+    >
+      {category.iconUrl ? (
+        // Uploaded SVG/PNG from media storage (any origin), so no next/image.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={category.iconUrl}
+          alt=""
+          className={size === "md" ? "size-6" : "size-5"}
+        />
+      ) : (
+        <Fallback className={size === "md" ? "size-5" : "size-4.5"} />
+      )}
+    </div>
+  );
+}
+
+const sessionsLine = (c: Category) =>
+  `${c.sessions.published} published${c.sessions.draft ? ` · ${c.sessions.draft} draft` : ""}`;
+
+const formatIconSize = (icon: NonNullable<Category["icon"]>) => {
+  const kb = icon.sizeBytes == null ? null : Math.max(1, Math.round(icon.sizeBytes / 1024));
+  return [kb == null ? null : `${kb} KB`, icon.format?.toUpperCase()].filter(Boolean).join(" · ");
+};
+
+const inputClass =
+  "w-full bg-[#FAF8F5] border border-[#E2DDD5] rounded-xl px-3.5 py-2 text-sm text-stone-900 outline-none focus:border-[#D4704B] focus:bg-white transition-colors";
+
 export default function CategoriesPage() {
-  const [categories, setCategories] =
-    useState<CategoryItem[]>(INITIAL_CATEGORIES);
-  // Default selected is "For sleep" (c3) matching screenshot 1
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("c3");
+  const { data, error, isLoading, refetch, setData } = useApiQuery(categoriesApi.list);
+  const categories = data ?? [];
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
-  // New category modal form state
-  const [newCatName, setNewCatName] = useState("");
-  const [newCatDesc, setNewCatDesc] = useState("");
+  const selectedCategory = categories.find((c) => c.id === selectedId) ?? categories[0];
 
-  const selectedCategory =
-    categories.find((c) => c.id === selectedCategoryId) || categories[0];
+  const replaceCategory = (updated: Category) =>
+    setData((prev) => prev?.map((c) => (c.id === updated.id ? updated : c)));
 
-  // Edit form states for selected category
-  const [editName, setEditName] = useState(selectedCategory.name);
-  const [editDesc, setEditDesc] = useState(selectedCategory.description);
-
-  // Sync edit form when selected category changes
-  const handleSelectCategory = (cat: CategoryItem) => {
-    setSelectedCategoryId(cat.id);
-    setEditName(cat.name);
-    setEditDesc(cat.description);
-  };
-
-  const handleSaveChanges = () => {
-    setCategories((prev) =>
-      prev.map((c) =>
-        c.id === selectedCategory.id
-          ? {
-              ...c,
-              name: editName,
-              description: editDesc,
-              slug: editName.toLowerCase().replace(/\s+/g, "-"),
-            }
-          : c
-      )
-    );
-  };
-
-  const handleCreateCategory = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCatName.trim()) return;
-
-    const newId = `c${categories.length + 1}`;
-    const newCat: CategoryItem = {
-      id: newId,
-      name: newCatName,
-      description: newCatDesc,
-      sessionsCount: 0,
-      publishedCount: 0,
-      slug: newCatName.toLowerCase().replace(/\s+/g, "-"),
-      iconBg: "#F3EFEA",
-      iconColor: "#574A3D",
-      iconType: "sun",
-      iconFile: "category-icon.svg",
-      iconFileSize: "2 KB · SVG",
-    };
-
-    setCategories([...categories, newCat]);
-    setSelectedCategoryId(newId);
-    setEditName(newCatName);
-    setEditDesc(newCatDesc);
-    setNewCatName("");
-    setNewCatDesc("");
+  const addCategory = (created: Category) => {
+    setData((prev) => [...(prev ?? []), created]);
+    setSelectedId(created.id);
     setIsAddModalOpen(false);
   };
 
-  const renderIcon = (type: CategoryItem["iconType"], className = "size-5") => {
-    switch (type) {
-      case "leaf":
-        return <Sprout className={className} />;
-      case "brain":
-        return <Headphones className={className} />;
-      case "moon":
-        return <Moon className={className} />;
-      case "sun":
-        return <Sun className={className} />;
-      default:
-        return <Sun className={className} />;
-    }
-  };
+  const firstLoad = isLoading && !data;
 
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-6">
@@ -109,14 +106,16 @@ export default function CategoriesPage() {
             Categories
           </h1>
           <p className="text-sm text-stone-500 mt-1">
-            {categories.length} categories <span className="mx-1">·</span> shown in the Library grid in the app
+            {firstLoad ? "Loading…" : `${categories.length} ${categories.length === 1 ? "category" : "categories"}`}
+            <span className="mx-1">·</span> shown in the Library grid in the app
           </p>
         </div>
 
         <button
           type="button"
           onClick={() => setIsAddModalOpen(true)}
-          className="inline-flex items-center gap-1.5 bg-[#22201E] text-white px-4 py-2 rounded-full text-xs font-medium hover:bg-[#33302C] transition-colors shadow-2xs cursor-pointer shrink-0"
+          disabled={firstLoad}
+          className="inline-flex items-center gap-1.5 bg-[#22201E] text-white px-4 py-2 rounded-full text-xs font-medium hover:bg-[#33302C] transition-colors shadow-2xs cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Plus className="size-3.5" />
           Add new category
@@ -124,305 +123,423 @@ export default function CategoriesPage() {
       </div>
 
       {/* 2. Main Two-Column Layout */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Categories List (7 cols) */}
-        <div className="md:col-span-7 space-y-3.5">
-          {categories.map((cat) => {
-            const isSelected = cat.id === selectedCategoryId;
-            return (
-              <div
-                key={cat.id}
-                onClick={() => handleSelectCategory(cat)}
-                className={cn(
-                  "bg-white rounded-2xl border p-4.5 flex items-center justify-between transition-all cursor-pointer shadow-2xs group",
-                  isSelected
-                    ? "border-stone-800 ring-1 ring-stone-800"
-                    : "border-[#EAE5DD] hover:border-stone-400"
-                )}
-              >
-                {/* Left: Icon + Titles */}
-                <div className="flex items-center gap-3.5">
-                  <div
-                    className="size-11 rounded-full flex items-center justify-center shrink-0 shadow-2xs"
-                    style={{
-                      backgroundColor: cat.iconBg,
-                      color: cat.iconColor,
-                    }}
-                  >
-                    {renderIcon(cat.iconType, "size-5")}
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-stone-900 group-hover:text-[#D4704B] transition-colors leading-tight">
-                      {cat.name}
-                    </h3>
-                    <p className="text-xs text-stone-500 mt-0.5 line-clamp-1">
-                      {cat.description}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Right: Sessions count & chevron */}
-                <div className="flex items-center gap-3 text-right shrink-0">
-                  <div>
-                    <span className="text-xs font-semibold text-stone-800 block">
-                      {cat.sessionsCount} sessions
-                    </span>
-                    <span className="text-[11px] text-stone-400 block mt-0.5">
-                      {cat.publishedCount} published
-                      {cat.draftsCount ? ` · ${cat.draftsCount} draft` : ""}
-                    </span>
-                  </div>
-                  <ChevronRight
-                    className={cn(
-                      "size-4 transition-colors",
-                      isSelected ? "text-stone-800" : "text-stone-400 group-hover:text-stone-700"
-                    )}
-                  />
+      {firstLoad ? (
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+          <div className="md:col-span-7 space-y-3.5">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="bg-white rounded-2xl border border-[#EAE5DD] p-4.5 flex items-center gap-3.5 animate-pulse">
+                <div className="size-11 rounded-full bg-stone-100" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-3 w-32 rounded bg-stone-100" />
+                  <div className="h-2.5 w-56 rounded bg-stone-100" />
                 </div>
               </div>
-            );
-          })}
-
-          <p className="text-xs text-stone-400 pt-1">
-            Sessions are ordered by newest first inside each category.
-          </p>
+            ))}
+          </div>
+          <div className="md:col-span-5 h-96 bg-white rounded-2xl border border-[#EAE5DD] animate-pulse" />
         </div>
-
-        {/* Right Column: Edit Category Panel (5 cols) */}
-        <div className="md:col-span-5 bg-white rounded-2xl border border-[#EAE5DD] p-6 shadow-2xs space-y-5">
-          {/* Header */}
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-stone-900">Edit category</h2>
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#F1ECE6] text-[#6E645A]">
-              {selectedCategory.sessionsCount} sessions
-            </span>
-          </div>
-
-          {/* Name field */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-stone-600 font-medium">
-              <label htmlFor="edit-name">Name</label>
-              <span className="text-stone-400">{editName.length} / 20</span>
-            </div>
-            <input
-              id="edit-name"
-              type="text"
-              maxLength={20}
-              value={editName}
-              onChange={(e) => setEditName(e.target.value)}
-              className="w-full bg-[#FAF8F5] border border-[#E2DDD5] rounded-xl px-3.5 py-2 text-sm text-stone-900 outline-none focus:border-[#D4704B] focus:bg-white transition-colors"
-            />
-          </div>
-
-          {/* Description field */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-stone-600 font-medium">
-              <label htmlFor="edit-desc">Description</label>
-              <span className="text-stone-400">{editDesc.length} / 60</span>
-            </div>
-            <textarea
-              id="edit-desc"
-              rows={2}
-              maxLength={60}
-              value={editDesc}
-              onChange={(e) => setEditDesc(e.target.value)}
-              className="w-full bg-[#FAF8F5] border border-[#E2DDD5] rounded-xl px-3.5 py-2 text-sm text-stone-900 outline-none focus:border-[#D4704B] focus:bg-white transition-colors resize-none leading-relaxed"
-            />
-            <p className="text-[11px] text-stone-400">
-              Shown under the name on the category tile. Keep it to two short lines.
-            </p>
-          </div>
-
-          {/* Icon field */}
-          <div className="space-y-1.5">
-            <label className="block text-xs text-stone-600 font-medium">Icon</label>
-            <div className="bg-[#FAF7F2] border border-[#EAE5DD] rounded-xl p-3 flex items-center justify-between">
-              <div className="flex items-center gap-3">
+      ) : error && !data ? (
+        <div className="bg-white rounded-2xl border border-[#EAE5DD] p-8 text-center space-y-3">
+          <p className="text-sm font-semibold text-stone-900">Couldn&apos;t load categories</p>
+          <p className="text-xs text-stone-500">{errorMessage(error)}</p>
+          <button
+            type="button"
+            onClick={refetch}
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
+          >
+            <RotateCw className="size-3.5" />
+            Retry
+          </button>
+        </div>
+      ) : !selectedCategory ? (
+        <div className="bg-white rounded-2xl border border-[#EAE5DD] p-8 text-center space-y-1">
+          <p className="text-sm font-semibold text-stone-900">No categories yet</p>
+          <p className="text-xs text-stone-500">Add the first one with &ldquo;Add new category&rdquo;.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+          {/* Left Column: Categories List (7 cols) */}
+          <div className="md:col-span-7 space-y-3.5">
+            {categories.map((cat) => {
+              const isSelected = cat.id === selectedCategory.id;
+              return (
                 <div
-                  className="size-9 rounded-full flex items-center justify-center shrink-0"
-                  style={{
-                    backgroundColor: selectedCategory.iconBg,
-                    color: selectedCategory.iconColor,
+                  key={cat.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedId(cat.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedId(cat.id);
+                    }
                   }}
+                  className={cn(
+                    "bg-white rounded-2xl border p-4.5 flex items-center justify-between transition-all cursor-pointer shadow-2xs group outline-none focus-visible:ring-2 focus-visible:ring-[#D4704B]",
+                    isSelected
+                      ? "border-stone-800 ring-1 ring-stone-800"
+                      : "border-[#EAE5DD] hover:border-stone-400"
+                  )}
                 >
-                  {renderIcon(selectedCategory.iconType, "size-4.5")}
+                  {/* Left: Icon + Titles */}
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <CategoryIconTile category={cat} size="md" />
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-stone-900 group-hover:text-[#D4704B] transition-colors leading-tight">
+                        {cat.name}
+                      </h3>
+                      <p className="text-xs text-stone-500 mt-0.5 line-clamp-1">
+                        {cat.description}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Right: Sessions count & chevron */}
+                  <div className="flex items-center gap-3 text-right shrink-0">
+                    <div>
+                      <span className="text-xs font-semibold text-stone-800 block">
+                        {cat.sessions.total} {cat.sessions.total === 1 ? "session" : "sessions"}
+                      </span>
+                      <span className="text-[11px] text-stone-400 block mt-0.5">
+                        {sessionsLine(cat)}
+                      </span>
+                    </div>
+                    <ChevronRight
+                      className={cn(
+                        "size-4 transition-colors",
+                        isSelected ? "text-stone-800" : "text-stone-400 group-hover:text-stone-700"
+                      )}
+                    />
+                  </div>
                 </div>
-                <div>
-                  <p className="text-xs font-semibold text-stone-900">
-                    {selectedCategory.iconFile}
-                  </p>
-                  <p className="text-[10px] text-stone-400">
-                    {selectedCategory.iconFileSize}
-                  </p>
-                </div>
-              </div>
+              );
+            })}
 
-              <div className="flex items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  className="font-semibold text-stone-800 hover:text-[#D4704B] transition-colors cursor-pointer"
-                >
-                  Replace
-                </button>
-                <button
-                  type="button"
-                  className="font-semibold text-[#E56B55] hover:text-[#d3543d] transition-colors cursor-pointer"
-                >
-                  Remove
-                </button>
-              </div>
-            </div>
-            <p className="text-[11px] text-stone-400">
-              SVG or PNG <span className="mx-1">·</span> at least 96 × 96 <span className="mx-1">·</span> transparent background
+            <p className="text-xs text-stone-400 pt-1">
+              Sessions are ordered by newest first inside each category.
             </p>
           </div>
 
-          {/* URL slug */}
-          <div className="space-y-1.5">
-            <label className="block text-xs text-stone-600 font-medium">URL slug</label>
-            <input
-              type="text"
-              readOnly
-              value={selectedCategory.slug}
-              className="w-full bg-[#FAF8F5] border border-[#E2DDD5] rounded-xl px-3.5 py-2 text-xs text-stone-500 font-mono outline-none cursor-default"
-            />
-            <p className="text-[11px] text-stone-400">
-              Set automatically from the name. Used in links to this category.
-            </p>
-          </div>
-
-          {/* Replace or delete */}
-          <div className="pt-2 border-t border-[#F0ECE5] space-y-1">
-            <p className="text-xs font-semibold text-stone-800">
-              Replace or delete
-            </p>
-            <p className="text-[11px] text-stone-400 leading-snug">
-              Move this category&apos;s {selectedCategory.sessionsCount} sessions to another category first. Sessions are never deleted with a category.
-            </p>
-            <button
-              type="button"
-              className="text-xs font-semibold text-[#E56B55] hover:text-[#d45842] transition-colors cursor-pointer pt-0.5 block"
-            >
-              Move sessions &amp; delete
-            </button>
-          </div>
-
-          {/* Action buttons */}
-          <div className="pt-3 border-t border-[#F0ECE5] flex items-center justify-end gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setEditName(selectedCategory.name);
-                setEditDesc(selectedCategory.description);
-              }}
-              className="px-4 py-1.5 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveChanges}
-              className="px-4 py-1.5 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer"
-            >
-              Save changes
-            </button>
-          </div>
+          {/* Right Column: Edit Category Panel (5 cols). Re-keyed so the form
+              resets on another selection and after a save. */}
+          <EditCategoryPanel
+            key={`${selectedCategory.id}:${selectedCategory.updatedAt ?? ""}`}
+            category={selectedCategory}
+            onSaved={replaceCategory}
+          />
         </div>
-      </div>
+      )}
 
-      {/* 3. Add New Category Modal (Image 3) */}
+      {/* 3. Add New Category Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#EAE5DD] shadow-xl w-full max-w-md p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
-            {/* Modal Header */}
-            <div className="flex items-start justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-stone-900 leading-tight">
-                  Add new category
-                </h2>
-                <p className="text-xs text-stone-500 mt-1">
-                  It appears in the app&apos;s Library once it has a published session.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsAddModalOpen(false)}
-                className="size-7 rounded-full bg-stone-100 text-stone-400 hover:text-stone-700 flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateCategory} className="space-y-4">
-              {/* Name */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-stone-600 font-medium">
-                  <label htmlFor="new-cat-name">Name</label>
-                  <span className="text-stone-400">{newCatName.length} / 20</span>
-                </div>
-                <input
-                  id="new-cat-name"
-                  type="text"
-                  maxLength={20}
-                  placeholder="e.g. For focus"
-                  value={newCatName}
-                  onChange={(e) => setNewCatName(e.target.value)}
-                  className="w-full bg-[#FAF8F5] border border-[#E2DDD5] rounded-xl px-3.5 py-2 text-sm text-stone-900 outline-none focus:border-[#D4704B] focus:bg-white transition-colors"
-                />
-              </div>
-
-              {/* Description */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-stone-600 font-medium">
-                  <label htmlFor="new-cat-desc">Description</label>
-                  <span className="text-stone-400">{newCatDesc.length} / 60</span>
-                </div>
-                <textarea
-                  id="new-cat-desc"
-                  rows={2}
-                  maxLength={60}
-                  placeholder="One short line shown under the name on the tile"
-                  value={newCatDesc}
-                  onChange={(e) => setNewCatDesc(e.target.value)}
-                  className="w-full bg-[#FAF8F5] border border-[#E2DDD5] rounded-xl px-3.5 py-2 text-sm text-stone-900 outline-none focus:border-[#D4704B] focus:bg-white transition-colors resize-none leading-relaxed"
-                />
-              </div>
-
-              {/* Icon dropzone */}
-              <div className="space-y-1.5">
-                <label className="block text-xs text-stone-600 font-medium">Icon</label>
-                <div className="border-2 border-dashed border-[#DDD7CC] rounded-xl p-6 flex flex-col items-center justify-center text-center bg-[#FAFAF8] hover:bg-[#F6F4ED] transition-colors cursor-pointer">
-                  <UploadCloud className="size-5 text-stone-400 mb-1.5" />
-                  <p className="text-xs font-semibold text-stone-800">
-                    Drop an icon here, or <span className="underline">browse</span>
-                  </p>
-                  <p className="text-[11px] text-stone-400 mt-0.5">
-                    SVG or PNG <span className="mx-1">·</span> at least 96 × 96 <span className="mx-1">·</span> transparent background
-                  </p>
-                </div>
-              </div>
-
-              {/* Modal Footer */}
-              <div className="pt-3 border-t border-[#F0ECE5] flex items-center justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer"
-                >
-                  Create category
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <AddCategoryModal onClose={() => setIsAddModalOpen(false)} onCreated={addCategory} />
       )}
     </div>
   );
 }
 
+function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved: (c: Category) => void }) {
+  const [editName, setEditName] = useState(category.name);
+  const [editDesc, setEditDesc] = useState(category.description);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const name = editName.trim();
+  const description = editDesc.trim();
+  const changes: CategoryInput = {
+    ...(name !== category.name && { name }),
+    ...(description !== category.description && { description }),
+  };
+  const isDirty = Object.keys(changes).length > 0;
+  const canSave = isDirty && name.length > 0 && !isSaving;
+
+  const handleSaveChanges = async () => {
+    if (!canSave) return;
+    setIsSaving(true);
+    try {
+      const updated = await categoriesApi.update(category.id, changes);
+      toast.success("Category saved");
+      onSaved(updated); // re-keys this panel with the server values
+    } catch (err) {
+      toastApiError(err);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const total = category.sessions.total;
+
+  return (
+    <div className="md:col-span-5 bg-white rounded-2xl border border-[#EAE5DD] p-6 shadow-2xs space-y-5">
+      {/* Header */}
+      <div className="flex items-center justify-between">
+        <h2 className="text-base font-bold text-stone-900">Edit category</h2>
+        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#F1ECE6] text-[#6E645A]">
+          {total} {total === 1 ? "session" : "sessions"}
+        </span>
+      </div>
+
+      {/* Name field */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-xs text-stone-600 font-medium">
+          <label htmlFor="edit-name">Name</label>
+          <span className="text-stone-400">{editName.length} / {NAME_MAX}</span>
+        </div>
+        <input
+          id="edit-name"
+          type="text"
+          maxLength={NAME_MAX}
+          value={editName}
+          onChange={(e) => setEditName(e.target.value)}
+          className={inputClass}
+        />
+        {name.length === 0 && (
+          <p className="text-[11px] text-[#E56B55]">Name is required</p>
+        )}
+      </div>
+
+      {/* Description field */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-xs text-stone-600 font-medium">
+          <label htmlFor="edit-desc">Description</label>
+          <span className="text-stone-400">{editDesc.length} / {DESCRIPTION_MAX}</span>
+        </div>
+        <textarea
+          id="edit-desc"
+          rows={2}
+          maxLength={DESCRIPTION_MAX}
+          value={editDesc}
+          onChange={(e) => setEditDesc(e.target.value)}
+          className={cn(inputClass, "resize-none leading-relaxed")}
+        />
+        <p className="text-[11px] text-stone-400">
+          Shown under the name on the category tile. Keep it to two short lines.
+        </p>
+      </div>
+
+      {/* Icon field (replace/remove: C5/C6, next) */}
+      <div className="space-y-1.5">
+        <label className="block text-xs text-stone-600 font-medium">Icon</label>
+        <div className="bg-[#FAF7F2] border border-[#EAE5DD] rounded-xl p-3 flex items-center justify-between">
+          <div className="flex items-center gap-3 min-w-0">
+            <CategoryIconTile category={category} size="sm" />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-stone-900 truncate">
+                {category.icon ? category.icon.fileName ?? "Icon" : "No icon"}
+              </p>
+              <p className="text-[10px] text-stone-400">
+                {category.icon ? formatIconSize(category.icon) : "Showing the default glyph"}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs shrink-0">
+            <button
+              type="button"
+              disabled
+              title={COMING_SOON}
+              className="font-semibold text-stone-800 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Replace
+            </button>
+            <button
+              type="button"
+              disabled
+              title={COMING_SOON}
+              className="font-semibold text-[#E56B55] disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Remove
+            </button>
+          </div>
+        </div>
+        <p className="text-[11px] text-stone-400">
+          SVG or PNG <span className="mx-1">·</span> at least 96 × 96 <span className="mx-1">·</span> transparent background
+        </p>
+      </div>
+
+      {/* URL slug (from the server) */}
+      <div className="space-y-1.5">
+        <label htmlFor="edit-slug" className="block text-xs text-stone-600 font-medium">URL slug</label>
+        <input
+          id="edit-slug"
+          type="text"
+          readOnly
+          value={category.slug}
+          className="w-full bg-[#FAF8F5] border border-[#E2DDD5] rounded-xl px-3.5 py-2 text-xs text-stone-500 font-mono outline-none cursor-default"
+        />
+        <p className="text-[11px] text-stone-400">
+          Set automatically from the name. Used in links to this category.
+        </p>
+      </div>
+
+      {/* Replace or delete (C7/C8, next) */}
+      <div className="pt-2 border-t border-[#F0ECE5] space-y-1">
+        <p className="text-xs font-semibold text-stone-800">
+          Replace or delete
+        </p>
+        <p className="text-[11px] text-stone-400 leading-snug">
+          Move this category&apos;s {total} {total === 1 ? "session" : "sessions"} to another category first. Sessions are never deleted with a category.
+        </p>
+        <button
+          type="button"
+          disabled
+          title={COMING_SOON}
+          className="text-xs font-semibold text-[#E56B55] pt-0.5 block disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          Move sessions &amp; delete
+        </button>
+      </div>
+
+      {/* Action buttons */}
+      <div className="pt-3 border-t border-[#F0ECE5] flex items-center justify-end gap-2.5">
+        <button
+          type="button"
+          disabled={!isDirty || isSaving}
+          onClick={() => {
+            setEditName(category.name);
+            setEditDesc(category.description);
+          }}
+          className="px-4 py-1.5 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={handleSaveChanges}
+          disabled={!canSave}
+          className="px-4 py-1.5 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {isSaving ? "Saving…" : "Save changes"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AddCategoryModal({ onClose, onCreated }: { onClose: () => void; onCreated: (c: Category) => void }) {
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatDesc, setNewCatDesc] = useState("");
+  const [isCreating, setIsCreating] = useState(false);
+
+  const name = newCatName.trim();
+  const description = newCatDesc.trim();
+
+  const handleCreateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name || isCreating) return;
+    setIsCreating(true);
+    try {
+      const created = await categoriesApi.create({ name, ...(description && { description }) });
+      toast.success("Category created");
+      onCreated(created); // closes (unmounts) the modal
+    } catch (err) {
+      toastApiError(err);
+      setIsCreating(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs flex items-center justify-center p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-category-title"
+        className="bg-white rounded-2xl border border-[#EAE5DD] shadow-xl w-full max-w-md p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150"
+      >
+        {/* Modal Header */}
+        <div className="flex items-start justify-between">
+          <div>
+            <h2 id="add-category-title" className="text-lg font-bold text-stone-900 leading-tight">
+              Add new category
+            </h2>
+            <p className="text-xs text-stone-500 mt-1">
+              It appears in the app&apos;s Library once it has a published session.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isCreating}
+            aria-label="Close"
+            className="size-7 rounded-full bg-stone-100 text-stone-400 hover:text-stone-700 flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleCreateCategory} className="space-y-4">
+          {/* Name */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-stone-600 font-medium">
+              <label htmlFor="new-cat-name">Name</label>
+              <span className="text-stone-400">{newCatName.length} / {NAME_MAX}</span>
+            </div>
+            <input
+              id="new-cat-name"
+              type="text"
+              maxLength={NAME_MAX}
+              placeholder="e.g. For focus"
+              autoFocus
+              value={newCatName}
+              onChange={(e) => setNewCatName(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+
+          {/* Description */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-stone-600 font-medium">
+              <label htmlFor="new-cat-desc">Description</label>
+              <span className="text-stone-400">{newCatDesc.length} / {DESCRIPTION_MAX}</span>
+            </div>
+            <textarea
+              id="new-cat-desc"
+              rows={2}
+              maxLength={DESCRIPTION_MAX}
+              placeholder="One short line shown under the name on the tile"
+              value={newCatDesc}
+              onChange={(e) => setNewCatDesc(e.target.value)}
+              className={cn(inputClass, "resize-none leading-relaxed")}
+            />
+          </div>
+
+          {/* Icon dropzone (upload: C5, next) */}
+          <div className="space-y-1.5">
+            <label className="block text-xs text-stone-600 font-medium">Icon</label>
+            <div
+              aria-disabled="true"
+              title={COMING_SOON}
+              className="border-2 border-dashed border-[#DDD7CC] rounded-xl p-6 flex flex-col items-center justify-center text-center bg-[#FAFAF8] opacity-60 cursor-not-allowed"
+            >
+              <UploadCloud className="size-5 text-stone-400 mb-1.5" />
+              <p className="text-xs font-semibold text-stone-800">
+                Add an icon after creating the category
+              </p>
+              <p className="text-[11px] text-stone-400 mt-0.5">
+                SVG or PNG <span className="mx-1">·</span> at least 96 × 96 <span className="mx-1">·</span> transparent background
+              </p>
+            </div>
+          </div>
+
+          {/* Modal Footer */}
+          <div className="pt-3 border-t border-[#F0ECE5] flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isCreating}
+              className="px-4 py-2 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!name || isCreating}
+              className="px-5 py-2 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isCreating ? "Creating…" : "Create category"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
