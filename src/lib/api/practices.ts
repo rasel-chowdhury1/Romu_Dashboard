@@ -11,6 +11,7 @@ import type {
   StudioPracticeRow,
 } from "@/types/api";
 import { apiRequest } from "./client";
+import { uploadWithProgress, type UploadOptions } from "./upload";
 
 const practicePath = (id: string) => `/admin/practices/${encodeURIComponent(id)}`;
 
@@ -64,5 +65,25 @@ export const practicesApi = {
   // a soft delete with no restore in the Studio.
   async bulk(action: BulkAction, ids: string[]): Promise<BulkResult> {
     return (await apiRequest<BulkResult>("/admin/practices/bulk", { method: "POST", body: { action, ids } })).data;
+  },
+
+  // P7: M4A/MP3/AAC up to 200 MB (413 above). The server reads the duration,
+  // codec and bitrate from the file, replaces the old audio (and deletes its
+  // file) and returns the full detail. Through XHR for upload progress.
+  uploadAudio(id: string, file: File, opts: UploadOptions = {}): Promise<StudioPracticeDetail> {
+    const form = new FormData();
+    form.append("audio", file);
+    return uploadWithProgress<StudioPracticeDetail>(`${practicePath(id)}/audio`, form, {
+      tooLargeMessage: "The audio must be 200 MB or smaller",
+      ...opts,
+    });
+  },
+
+  // P8: JPG/PNG at least 1200×1500, up to 15 MB. Stored centre-cropped to 4:5
+  // (1200×1500 JPEG); the old cover file is deleted. Returns the full detail.
+  async uploadCover(id: string, file: File): Promise<StudioPracticeDetail> {
+    const form = new FormData();
+    form.append("cover", file);
+    return (await apiRequest<StudioPracticeDetail>(`${practicePath(id)}/cover`, { method: "PUT", body: form })).data;
   },
 };

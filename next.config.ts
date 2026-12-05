@@ -23,6 +23,20 @@ const nextConfig: NextConfig = {
     root: path.resolve(__dirname),
   },
 
+  experimental: {
+    // Timeout of the /api/v1 rewrite proxy (default 30 s, global: Next has no
+    // per-route setting). Meditation audio uploads (P7, up to 200 MB) need
+    // more: after the last byte the backend probes the file and stores it
+    // (S3 in production) before answering. The transfer itself is still
+    // capped by Node's 300 s requestTimeout on the Next and backend servers.
+    proxyTimeout: 10 * 60_000,
+    // Next caps proxied request bodies at 10 MB by default: a larger upload is
+    // cut off at 10 MiB and the request hangs (seen in the P7 spike). Room for
+    // the backend's 200 MB audio limit plus the multipart overhead; the
+    // backend still enforces its own limits (413).
+    proxyClientMaxBodySize: "210mb",
+  },
+
   // Same-origin proxy: the browser calls /api/v1/* on the dashboard origin and
   // Next forwards it to the backend. This keeps the admin refresh cookie
   // (httpOnly, SameSite=Lax, Path=/api/v1/admin/auth) first-party and avoids CORS.

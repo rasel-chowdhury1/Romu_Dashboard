@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { AlertCircle, ArrowLeft, Info, Music, UploadCloud } from "lucide-react";
+import { AlertCircle, ArrowLeft, Info, Loader2, Music, UploadCloud } from "lucide-react";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ConfirmDeleteDialog } from "@/components/romu/confirm-delete-dialog";
 import { useApiQuery } from "@/hooks/use-api-query";
@@ -13,6 +13,7 @@ import { categoriesApi } from "@/lib/api/categories";
 import { practicesApi } from "@/lib/api/practices";
 import { ApiError, errorMessage, toastApiError } from "@/lib/api/errors";
 import { formatRelativeTime } from "@/lib/format-relative-time";
+import { AUDIO_ACCEPT, checkAudioFile, checkCoverFile, COVER_ACCEPT } from "@/lib/media-file";
 import { fallbackGradient, formatDuration } from "@/lib/practice-format";
 import { cn } from "@/lib/utils";
 import type { MeditationUpdateInput, PracticeStatus, StudioPracticeDetail } from "@/types/api";
@@ -108,11 +109,19 @@ const inputClass = (invalid?: boolean) =>
 
 const card = "bg-white rounded-2xl border border-[#EAE5DD] shadow-2xs";
 
-const ComingSoon = () => (
-  <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-400 bg-stone-100 rounded-full px-2 py-0.5">
-    Coming soon
-  </span>
-);
+interface AudioUpload {
+  fileName: string;
+  loaded: number;
+  total: number;
+  percent: number;
+  // Every byte is sent; the server is probing and storing the file. Cancel no
+  // longer stops it, so it's disabled.
+  processing: boolean;
+}
+
+const isAbort = (err: unknown) => (err as Error)?.name === "AbortError";
+const isFileRejected = (err: unknown) => err instanceof ApiError && (err.status === 400 || err.status === 413);
+const UPLOAD_LEAVE_MESSAGE = "An upload is still running. Leave this page and cancel it?";
 
 type Props = { mode: "create" } | { mode: "edit"; practice: StudioPracticeDetail };
 
@@ -134,13 +143,37 @@ export function MeditationForm(props: Props) {
   const [deleting, setDeleting] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
 
+  // Uploads (P7 audio, P8 cover)
+  const [audioUpload, setAudioUpload] = useState<AudioUpload | null>(null);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState(false);
+  const [coverUploading, setCoverUploading] = useState(false);
+  const [coverError, setCoverError] = useState<string | null>(null);
+  const [coverDragging, setCoverDragging] = useState(false);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
+  const audioAbortRef = useRef<AbortController | null>(null);
+  const previewRetriedRef = useRef(false);
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      audioAbortRef.current?.abort();
+    };
+  }, []);
+  const uploading = !!audioUpload || coverUploading;
+
   const categories = useApiQuery((signal) => categoriesApi.list(signal), []);
 
   const changes = changedFields(saved, values);
   const dirty = isCreate
     ? JSON.stringify(normalize(values)) !== JSON.stringify(normalize(BLANK))
     : Object.keys(changes).length > 0;
-  const confirmLeave = useUnsavedChanges(dirty && !deleting);
+  const confirmLeave = useUnsavedChanges(
+    (dirty || uploading) && !deleting,
+    uploading ? UPLOAD_LEAVE_MESSAGE : undefined,
+  );
 
   const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => {
     setValues((v) => ({ ...v, [key]: value }));
@@ -229,7 +262,121 @@ export function MeditationForm(props: Props) {
     if (confirmLeave()) router.push(LIST_PATH);
   };
 
+  // An upload response is the full detail, but only the file fields are taken
+  // from it: the form keeps its unsaved edits and the saved baseline for them.
+  const mergeMedia = (detail: StudioPracticeDetail, part: "audio" | "cover") => {
+    setPractice((p) => {
+      if (!p?.meditation || !detail.meditation) return p;
+      const meditation =
+        part === "audio"
+          ? { ...p.meditation, audio: detail.meditation.audio }
+          : { ...p.meditation, coverUrl: detail.meditation.coverUrl };
+      return { ...p, updatedAt: detail.updatedAt, meditation };
+    });
+    // A "needs audio/cover before publishing" error may be resolved now.
+    setSaveError((e) => (e && /before publishing/i.test(e) ? null : e));
+  };
+
+  // A stale or deleted practice found by an upload: same as on save.
+  const handleUploadError = (err: unknown, setInline: (message: string) => void) => {
+    if (err instanceof ApiError && err.status === 404) {
+      toast.error("This meditation no longer exists.");
+      router.push(LIST_PATH);
+    } else if (isFileRejected(err)) {
+      setInline(errorMessage(err));
+    } else {
+      toastApiError(err);
+    }
+  };
+
+  const handleAudioFile = async (file: File | undefined) => {
+    if (!file || !practice || audioUpload) return;
+    setAudioError(null);
+    const problem = checkAudioFile(file);
+    if (problem) {
+      setAudioError(problem);
+      return;
+    }
+    if (audio && !window.confirm(`Replace “${audio.fileName || "the current audio"}” with “${file.name}”? The old file is deleted.`)) {
+      return;
+    }
+
+    const controller = new AbortController();
+    audioAbortRef.current = controller;
+    setAudioUpload({ fileName: file.name, loaded: 0, total: file.size, percent: 0, processing: false });
+    try {
+      // Cheap authenticated call first: refreshes an expired access token and
+      // finds a deleted practice before up to 200 MB is sent.
+      await practicesApi.get(practice.id, controller.signal);
+      const detail = await practicesApi.uploadAudio(practice.id, file, {
+        signal: controller.signal,
+        onProgress: ({ loaded, total, percent }) =>
+          setAudioUpload((u) => (u && !u.processing ? { ...u, loaded, total: total || u.total, percent } : u)),
+        onUploaded: () => setAudioUpload((u) => (u ? { ...u, loaded: u.total, percent: 100, processing: true } : u)),
+      });
+      if (unmountedRef.current) return;
+      mergeMedia(detail, "audio");
+      previewRetriedRef.current = false;
+      setPreviewError(false);
+      toast.success("Audio uploaded");
+    } catch (err) {
+      if (unmountedRef.current) return;
+      if (isAbort(err)) toast.info("Upload cancelled. The audio wasn't changed.");
+      else handleUploadError(err, setAudioError);
+    } finally {
+      if (audioAbortRef.current === controller) audioAbortRef.current = null;
+      if (!unmountedRef.current) setAudioUpload(null);
+    }
+  };
+
+  const cancelAudioUpload = () => {
+    if (audioUpload?.processing) return;
+    audioAbortRef.current?.abort();
+  };
+
+  // The signed preview URL lasts 15 minutes: on a load error, fetch a fresh
+  // one once (reset when a preview loads).
+  const handlePreviewError = async () => {
+    if (!practice || previewRetriedRef.current) {
+      setPreviewError(true);
+      return;
+    }
+    previewRetriedRef.current = true;
+    try {
+      const detail = await practicesApi.get(practice.id);
+      if (!unmountedRef.current) mergeMedia(detail, "audio");
+    } catch {
+      if (!unmountedRef.current) setPreviewError(true);
+    }
+  };
+
+  const handleCoverFile = async (file: File | undefined) => {
+    if (!file || !practice || coverUploading) return;
+    setCoverError(null);
+    const check = await checkCoverFile(file);
+    if (check.error) {
+      setCoverError(check.error);
+      return;
+    }
+    setCoverUploading(true);
+    try {
+      const detail = await practicesApi.uploadCover(practice.id, file);
+      if (unmountedRef.current) return;
+      mergeMedia(detail, "cover");
+      setCoverFailed(false);
+      toast.success(check.cropped ? "Cover updated (centre-cropped to 4:5)" : "Cover updated");
+    } catch (err) {
+      if (!unmountedRef.current) handleUploadError(err, setCoverError);
+    } finally {
+      if (!unmountedRef.current) setCoverUploading(false);
+    }
+  };
+
   const busy = saving || deleting;
+  // Save/Delete wait for uploads: a PATCH response could otherwise put back
+  // the file fields from before the upload.
+  const actionsLocked = busy || uploading;
+  const canUpload = !!practice && !busy;
   const publishBlocked = !!saveError && /before publishing/i.test(saveError);
   const audio = practice?.meditation?.audio ?? null;
   const coverUrl = practice?.meditation?.coverUrl ?? null;
@@ -337,23 +484,73 @@ export function MeditationForm(props: Props) {
             </div>
           </div>
 
-          {/* Audio (upload: P7) */}
+          {/* Audio (P7) */}
           <div className={cn(card, "p-6 space-y-4")}>
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-stone-900">Audio</h2>
-              <div className="flex items-center gap-2">
-                <ComingSoon />
+              {practice && !audioUpload && (
                 <button
                   type="button"
-                  disabled
-                  title="Audio upload is coming soon"
-                  className="text-xs font-semibold text-[#D4704B] opacity-40 cursor-not-allowed"
+                  onClick={() => audioInputRef.current?.click()}
+                  disabled={!canUpload}
+                  className="text-xs font-semibold text-[#D4704B] hover:text-[#b85b37] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {audio ? "Replace file" : "Upload file"}
                 </button>
-              </div>
+              )}
+              <input
+                ref={audioInputRef}
+                type="file"
+                accept={AUDIO_ACCEPT}
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = ""; // the same file can be picked again
+                  void handleAudioFile(file);
+                }}
+              />
             </div>
 
+            {audioUpload ? (
+              <div className="bg-[#FAF7F2] border border-[#EAE5DD] rounded-xl p-4 space-y-3" aria-live="polite">
+                <div className="flex items-center gap-4">
+                  <div className="size-10 rounded-full bg-[#22201E]/80 text-white flex items-center justify-center shrink-0">
+                    {audioUpload.processing ? <Loader2 className="size-4 animate-spin" /> : <UploadCloud className="size-4" />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-semibold text-stone-900 truncate">{audioUpload.fileName}</p>
+                    <p className="text-xs text-stone-400 mt-0.5">
+                      {audioUpload.processing
+                        ? "Processing… reading the duration and saving the file"
+                        : `Uploading ${formatBytes(audioUpload.loaded)} of ${formatBytes(audioUpload.total)}`}
+                    </p>
+                  </div>
+                  <span className="text-sm font-mono font-semibold text-stone-800 shrink-0">{audioUpload.percent}%</span>
+                  <button
+                    type="button"
+                    onClick={cancelAudioUpload}
+                    disabled={audioUpload.processing}
+                    title={audioUpload.processing ? "The server is already saving this file" : "Cancel the upload"}
+                    className="px-3 py-1.5 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <div
+                  className="h-1.5 rounded-full bg-[#EAE5DD] overflow-hidden"
+                  role="progressbar"
+                  aria-label="Audio upload"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={audioUpload.percent}
+                >
+                  <div
+                    className={cn("h-full rounded-full bg-[#D4704B] transition-[width] duration-200", audioUpload.processing && "animate-pulse")}
+                    style={{ width: `${audioUpload.percent}%` }}
+                  />
+                </div>
+              </div>
+            ) : (
             <div className="bg-[#FAF7F2] border border-[#EAE5DD] rounded-xl p-4 flex items-center gap-4">
               <div className="size-10 rounded-full bg-[#22201E]/80 text-white flex items-center justify-center shrink-0">
                 <Music className="size-4" />
@@ -391,17 +588,44 @@ export function MeditationForm(props: Props) {
                 </div>
               )}
             </div>
+            )}
+
+            {audio?.previewUrl && !audioUpload && (
+              previewError ? (
+                <p className="text-xs text-stone-400">Preview unavailable. Reload the page to try again.</p>
+              ) : (
+                <audio
+                  key={audio.previewUrl}
+                  controls
+                  preload="none"
+                  src={audio.previewUrl}
+                  onLoadedMetadata={() => {
+                    previewRetriedRef.current = false;
+                  }}
+                  onError={() => void handlePreviewError()}
+                  className="w-full h-9"
+                />
+              )
+            )}
+            {audioError && <p className="text-xs text-[#E56B55]">{audioError}</p>}
+            {practice && !audioUpload && (
+              <p className="text-[11px] text-stone-400">M4A, MP3 or AAC · up to 200 MB · the duration is read from the file</p>
+            )}
           </div>
 
-          {/* Cover image (upload: P8) */}
+          {/* Cover image (P8) */}
           <div className={cn(card, "p-6 space-y-4")}>
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-stone-900">Cover image</h2>
-              <ComingSoon />
             </div>
 
             <div className="flex items-center gap-4">
-              <div className="w-24 h-28 rounded-xl overflow-hidden shrink-0 border border-[#EAE5DD] shadow-2xs">
+              <div className="relative w-24 h-28 rounded-xl overflow-hidden shrink-0 border border-[#EAE5DD] shadow-2xs">
+                {coverUploading && (
+                  <div className="absolute inset-0 z-10 bg-black/40 flex items-center justify-center">
+                    <Loader2 className="size-5 text-white animate-spin" />
+                  </div>
+                )}
                 {coverUrl && !coverFailed ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={coverUrl} alt="" onError={() => setCoverFailed(true)} className="w-full h-full object-cover" />
@@ -415,18 +639,76 @@ export function MeditationForm(props: Props) {
                 )}
               </div>
 
-              <div
-                aria-disabled="true"
-                className="flex-1 border-2 border-dashed border-[#DDD7CC] rounded-xl p-6 flex flex-col items-center justify-center text-center bg-[#FAFAF8] opacity-60 cursor-not-allowed"
-              >
-                <UploadCloud className="size-5 text-stone-400 mb-1.5" />
-                <p className="text-xs font-semibold text-stone-800">Cover upload is coming soon</p>
-                <p className="text-[11px] text-stone-400 mt-0.5">
-                  JPG or PNG <span className="mx-1">·</span> at least 1200 × 1500
-                  <span className="mx-1">·</span> cropped to 4:5
-                </p>
-              </div>
+              {practice ? (
+                <div
+                  role="button"
+                  tabIndex={canUpload && !coverUploading ? 0 : -1}
+                  aria-label={coverUrl ? "Replace the cover image" : "Upload a cover image"}
+                  aria-disabled={!canUpload || coverUploading}
+                  onClick={() => {
+                    if (canUpload && !coverUploading) coverInputRef.current?.click();
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === " ") && canUpload && !coverUploading) {
+                      e.preventDefault();
+                      coverInputRef.current?.click();
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (canUpload && !coverUploading) setCoverDragging(true);
+                  }}
+                  onDragLeave={() => setCoverDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setCoverDragging(false);
+                    if (canUpload && !coverUploading) void handleCoverFile(e.dataTransfer.files?.[0]);
+                  }}
+                  className={cn(
+                    "flex-1 border-2 border-dashed rounded-xl p-6 flex flex-col items-center justify-center text-center transition-colors outline-none focus-visible:border-[#D4704B]",
+                    !canUpload || coverUploading
+                      ? "border-[#DDD7CC] bg-[#FAFAF8] opacity-60 cursor-not-allowed"
+                      : coverDragging
+                        ? "border-[#D4704B] bg-[#FDF6F1] cursor-pointer"
+                        : "border-[#DDD7CC] bg-[#FAFAF8] hover:bg-[#F6F3EE] cursor-pointer",
+                  )}
+                >
+                  <UploadCloud className="size-5 text-stone-400 mb-1.5" />
+                  <p className="text-xs font-semibold text-stone-800">
+                    {coverUploading
+                      ? "Uploading…"
+                      : coverUrl
+                        ? "Drop a new cover here, or click to replace"
+                        : "Drop a cover here, or click to choose"}
+                  </p>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    JPG or PNG <span className="mx-1">·</span> at least 1200 × 1500
+                    <span className="mx-1">·</span> centre-cropped to 4:5
+                  </p>
+                </div>
+              ) : (
+                <div className="flex-1 border-2 border-dashed border-[#DDD7CC] rounded-xl p-6 flex flex-col items-center justify-center text-center bg-[#FAFAF8] opacity-60">
+                  <UploadCloud className="size-5 text-stone-400 mb-1.5" />
+                  <p className="text-xs font-semibold text-stone-800">Create the meditation first, then add its cover.</p>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    JPG or PNG <span className="mx-1">·</span> at least 1200 × 1500
+                    <span className="mx-1">·</span> centre-cropped to 4:5
+                  </p>
+                </div>
+              )}
+              <input
+                ref={coverInputRef}
+                type="file"
+                accept={COVER_ACCEPT}
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  void handleCoverFile(file);
+                }}
+              />
             </div>
+            {coverError && <p className="text-xs text-[#E56B55]">{coverError}</p>}
           </div>
         </div>
 
@@ -457,7 +739,7 @@ export function MeditationForm(props: Props) {
             </div>
             <p className="text-xs text-stone-400 leading-relaxed">
               {isCreate
-                ? "New meditations start as drafts. Add the audio and a cover, then publish."
+                ? "New meditations start as drafts. Once it's created, upload the audio and a cover, then publish."
                 : "Published sessions appear in the app straight away. Drafts stay hidden."}
             </p>
           </div>
@@ -587,7 +869,8 @@ export function MeditationForm(props: Props) {
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
-              disabled={busy}
+              disabled={actionsLocked}
+              title={uploading ? "Wait for the upload to finish" : undefined}
               className="text-xs font-semibold text-[#E56B55] hover:text-[#d45842] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Delete meditation
@@ -607,7 +890,8 @@ export function MeditationForm(props: Props) {
             </button>
             <button
               type="submit"
-              disabled={busy || (!isCreate && !dirty)}
+              disabled={actionsLocked || (!isCreate && !dirty)}
+              title={uploading ? "Wait for the upload to finish" : undefined}
               className="px-5 py-2 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {saving ? (isCreate ? "Creating…" : "Saving…") : isCreate ? "Create meditation" : "Save changes"}

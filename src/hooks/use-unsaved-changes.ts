@@ -10,11 +10,14 @@ const MESSAGE = "You have unsaved changes. Leave this page and discard them?";
 //   checked in the capture phase so a cancel stops the client navigation.
 // The browser Back button inside the app isn't caught (the App Router has no
 // way to block it). Call `confirmLeave()` before navigating from code.
-export function useUnsavedChanges(dirty: boolean) {
+// `message` replaces the confirm text (e.g. while an upload is running).
+export function useUnsavedChanges(dirty: boolean, message: string = MESSAGE) {
   const dirtyRef = useRef(dirty);
+  const messageRef = useRef(message);
   useEffect(() => {
     dirtyRef.current = dirty;
-  }, [dirty]);
+    messageRef.current = message;
+  }, [dirty, message]);
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -35,7 +38,7 @@ export function useUnsavedChanges(dirty: boolean) {
       if (url.origin !== window.location.origin) return; // full unload: beforeunload asks
       if (url.pathname === window.location.pathname && url.search === window.location.search) return;
 
-      if (!window.confirm(MESSAGE)) {
+      if (!window.confirm(messageRef.current)) {
         e.preventDefault();
         e.stopPropagation();
       }
@@ -49,5 +52,5 @@ export function useUnsavedChanges(dirty: boolean) {
     };
   }, []);
 
-  return useCallback(() => !dirtyRef.current || window.confirm(MESSAGE), []);
+  return useCallback(() => !dirtyRef.current || window.confirm(messageRef.current), []);
 }
