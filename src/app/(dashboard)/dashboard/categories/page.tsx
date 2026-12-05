@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Plus,
@@ -17,6 +17,7 @@ import type { Category, CategoryInput } from "@/types/api";
 import { categoriesApi } from "@/lib/api/categories";
 import { errorMessage, toastApiError } from "@/lib/api/errors";
 import { useApiQuery } from "@/hooks/use-api-query";
+import { checkIconFile, formatFileSize, ICON_ACCEPT } from "@/lib/icon-file";
 import { ROMU_COLORS } from "@/lib/colors";
 import { cn } from "@/lib/utils";
 
@@ -220,10 +221,11 @@ export default function CategoriesPage() {
             </p>
           </div>
 
-          {/* Right Column: Edit Category Panel (5 cols). Re-keyed so the form
-              resets on another selection and after a save. */}
+          {/* Right Column: Edit Category Panel (5 cols). Re-keyed per category
+              so the form resets on another selection; an icon change keeps
+              unsaved name/description edits. */}
           <EditCategoryPanel
-            key={`${selectedCategory.id}:${selectedCategory.updatedAt ?? ""}`}
+            key={selectedCategory.id}
             category={selectedCategory}
             onSaved={replaceCategory}
           />
@@ -258,11 +260,50 @@ function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved:
     try {
       const updated = await categoriesApi.update(category.id, changes);
       toast.success("Category saved");
-      onSaved(updated); // re-keys this panel with the server values
+      onSaved(updated);
+      setEditName(updated.name);
+      setEditDesc(updated.description);
     } catch (err) {
       toastApiError(err);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  // Icon replace (C5) / remove (C6).
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [iconBusy, setIconBusy] = useState<"uploading" | "removing" | null>(null);
+
+  const handleIconPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // lets the same file be picked again
+    if (!file || iconBusy) return;
+    const problem = await checkIconFile(file);
+    if (problem) {
+      toast.error(problem);
+      return;
+    }
+    setIconBusy("uploading");
+    try {
+      onSaved(await categoriesApi.replaceIcon(category.id, file));
+      toast.success("Icon replaced");
+    } catch (err) {
+      toastApiError(err);
+    } finally {
+      setIconBusy(null);
+    }
+  };
+
+  const handleRemoveIcon = async () => {
+    if (iconBusy) return;
+    setIconBusy("removing");
+    try {
+      onSaved(await categoriesApi.removeIcon(category.id));
+      toast.success("Icon removed");
+    } catch (err) {
+      toastApiError(err);
+    } finally {
+      setIconBusy(null);
     }
   };
 
@@ -316,7 +357,7 @@ function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved:
         </p>
       </div>
 
-      {/* Icon field (replace/remove: C5/C6, next) */}
+      {/* Icon field (replace: C5, remove: C6) */}
       <div className="space-y-1.5">
         <label className="block text-xs text-stone-600 font-medium">Icon</label>
         <div className="bg-[#FAF7F2] border border-[#EAE5DD] rounded-xl p-3 flex items-center justify-between">
@@ -333,22 +374,31 @@ function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved:
           </div>
 
           <div className="flex items-center gap-2 text-xs shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ICON_ACCEPT}
+              className="hidden"
+              onChange={handleIconPicked}
+            />
             <button
               type="button"
-              disabled
-              title={COMING_SOON}
-              className="font-semibold text-stone-800 disabled:opacity-40 disabled:cursor-not-allowed"
+              disabled={iconBusy !== null}
+              onClick={() => fileInputRef.current?.click()}
+              className="font-semibold text-stone-800 cursor-pointer hover:text-stone-950 disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              Replace
+              {iconBusy === "uploading" ? "Uploading…" : category.iconUrl ? "Replace" : "Upload"}
             </button>
-            <button
-              type="button"
-              disabled
-              title={COMING_SOON}
-              className="font-semibold text-[#E56B55] disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              Remove
-            </button>
+            {category.iconUrl && (
+              <button
+                type="button"
+                disabled={iconBusy !== null}
+                onClick={handleRemoveIcon}
+                className="font-semibold text-[#E56B55] cursor-pointer hover:text-[#c9533f] disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {iconBusy === "removing" ? "Removing…" : "Remove"}
+              </button>
+            )}
           </div>
         </div>
         <p className="text-[11px] text-stone-400">
@@ -418,7 +468,28 @@ function EditCategoryPanel({ category, onSaved }: { category: Category; onSaved:
 function AddCategoryModal({ onClose, onCreated }: { onClose: () => void; onCreated: (c: Category) => void }) {
   const [newCatName, setNewCatName] = useState("");
   const [newCatDesc, setNewCatDesc] = useState("");
-  const [isCreating, setIsCreating] = useState(false);
+  const [step, setStep] = useState<"creating" | "uploading" | null>(null);
+  const isCreating = step !== null;
+
+  // Optional icon, uploaded (C5) right after the category is created.
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [icon, setIcon] = useState<{ file: File; previewUrl: string } | null>(null);
+  const iconFile = icon?.file ?? null;
+  const [iconError, setIconError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Frees the preview's object URL when it is replaced, cleared or unmounted.
+  useEffect(() => {
+    if (!icon) return;
+    return () => URL.revokeObjectURL(icon.previewUrl);
+  }, [icon]);
+
+  const pickIcon = async (file: File | undefined) => {
+    if (!file || isCreating) return;
+    const problem = await checkIconFile(file);
+    setIconError(problem);
+    setIcon(problem ? null : { file, previewUrl: URL.createObjectURL(file) });
+  };
 
   const name = newCatName.trim();
   const description = newCatDesc.trim();
@@ -426,15 +497,31 @@ function AddCategoryModal({ onClose, onCreated }: { onClose: () => void; onCreat
   const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name || isCreating) return;
-    setIsCreating(true);
+    setStep("creating");
+    let created: Category;
     try {
-      const created = await categoriesApi.create({ name, ...(description && { description }) });
-      toast.success("Category created");
-      onCreated(created); // closes (unmounts) the modal
+      created = await categoriesApi.create({ name, ...(description && { description }) });
     } catch (err) {
       toastApiError(err);
-      setIsCreating(false);
+      setStep(null);
+      return;
     }
+
+    if (iconFile) {
+      setStep("uploading");
+      try {
+        created = await categoriesApi.replaceIcon(created.id, iconFile);
+      } catch (err) {
+        // The category is valid without an icon: keep it, explain, move on.
+        toast.warning(
+          `Category created, but the icon wasn't uploaded: ${errorMessage(err)}. Try Upload in the edit panel.`
+        );
+        onCreated(created);
+        return;
+      }
+    }
+    toast.success("Category created");
+    onCreated(created); // closes (unmounts) the modal
   };
 
   return (
@@ -502,22 +589,80 @@ function AddCategoryModal({ onClose, onCreated }: { onClose: () => void; onCreat
             />
           </div>
 
-          {/* Icon dropzone (upload: C5, next) */}
+          {/* Icon dropzone (optional; uploaded with C5 after create) */}
           <div className="space-y-1.5">
             <label className="block text-xs text-stone-600 font-medium">Icon</label>
-            <div
-              aria-disabled="true"
-              title={COMING_SOON}
-              className="border-2 border-dashed border-[#DDD7CC] rounded-xl p-6 flex flex-col items-center justify-center text-center bg-[#FAFAF8] opacity-60 cursor-not-allowed"
-            >
-              <UploadCloud className="size-5 text-stone-400 mb-1.5" />
-              <p className="text-xs font-semibold text-stone-800">
-                Add an icon after creating the category
-              </p>
-              <p className="text-[11px] text-stone-400 mt-0.5">
-                SVG or PNG <span className="mx-1">·</span> at least 96 × 96 <span className="mx-1">·</span> transparent background
-              </p>
-            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ICON_ACCEPT}
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                void pickIcon(file);
+              }}
+            />
+            {icon ? (
+              <div className="bg-[#FAF7F2] border border-[#EAE5DD] rounded-xl p-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="size-9 rounded-full bg-[#F3EFEA] flex items-center justify-center shrink-0 overflow-hidden">
+                    {/* Local object URL preview, so no next/image. */}
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={icon.previewUrl} alt="" className="size-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-stone-900 truncate">{icon.file.name}</p>
+                    <p className="text-[10px] text-stone-400">{formatFileSize(icon.file.size)}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIcon(null)}
+                  disabled={isCreating}
+                  aria-label="Remove the selected icon"
+                  className="size-6 rounded-full bg-stone-100 text-stone-400 hover:text-stone-700 flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+            ) : (
+              <div
+                role="button"
+                tabIndex={0}
+                aria-label="Upload an icon"
+                onClick={() => fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  void pickIcon(e.dataTransfer.files?.[0]);
+                }}
+                className={cn(
+                  "border-2 border-dashed rounded-xl p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-colors outline-none focus-visible:border-[#D4704B]",
+                  isDragging ? "border-[#D4704B] bg-[#FDF6F1]" : "border-[#DDD7CC] bg-[#FAFAF8] hover:bg-[#F6F3EE]"
+                )}
+              >
+                <UploadCloud className="size-5 text-stone-400 mb-1.5" />
+                <p className="text-xs font-semibold text-stone-800">
+                  Drop an icon here, or click to choose
+                </p>
+                <p className="text-[11px] text-stone-400 mt-0.5">
+                  SVG or PNG <span className="mx-1">·</span> at least 96 × 96 <span className="mx-1">·</span> transparent background
+                </p>
+              </div>
+            )}
+            {iconError && <p className="text-[11px] text-[#E56B55]">{iconError}</p>}
           </div>
 
           {/* Modal Footer */}
@@ -535,7 +680,7 @@ function AddCategoryModal({ onClose, onCreated }: { onClose: () => void; onCreat
               disabled={!name || isCreating}
               className="px-5 py-2 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {isCreating ? "Creating…" : "Create category"}
+              {step === "creating" ? "Creating…" : step === "uploading" ? "Uploading icon…" : "Create category"}
             </button>
           </div>
         </form>

@@ -17,4 +17,17 @@ export const categoriesApi = {
   async update(id: string, input: CategoryInput): Promise<Category> {
     return (await apiRequest<Category>(`/admin/categories/${encodeURIComponent(id)}`, { method: "PATCH", body: input })).data;
   },
+
+  // C5: multipart field `icon`. The server checks and re-encodes it (400 for a
+  // bad image, 413 over 1 MB) and deletes the previous file.
+  async replaceIcon(id: string, file: File): Promise<Category> {
+    const form = new FormData();
+    form.append("icon", file);
+    return (await apiRequest<Category>(`/admin/categories/${encodeURIComponent(id)}/icon`, { method: "PUT", body: form })).data;
+  },
+
+  // C6: back to the default glyph.
+  async removeIcon(id: string): Promise<Category> {
+    return (await apiRequest<Category>(`/admin/categories/${encodeURIComponent(id)}/icon`, { method: "DELETE" })).data;
+  },
 };
