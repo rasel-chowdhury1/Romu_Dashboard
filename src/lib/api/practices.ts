@@ -1,4 +1,11 @@
-import type { PracticeCounts, PracticeList, PracticeListQuery, StudioPracticeRow } from "@/types/api";
+import type {
+  BulkAction,
+  BulkResult,
+  PracticeCounts,
+  PracticeList,
+  PracticeListQuery,
+  StudioPracticeRow,
+} from "@/types/api";
 import { apiRequest } from "./client";
 
 // Content → Meditation & Breathing (/admin/practices). Soft-deleted practices
@@ -22,5 +29,12 @@ export const practicesApi = {
       ...data,
       meta: meta ?? { page: query.page ?? 1, limit: data.practices.length, total: data.practices.length, totalPage: 1 },
     };
+  },
+
+  // P6: 1–100 ids in one transaction (a server error changes nothing). Rows
+  // that can't take the action come back in `skipped` with a reason. Delete is
+  // a soft delete with no restore in the Studio.
+  async bulk(action: BulkAction, ids: string[]): Promise<BulkResult> {
+    return (await apiRequest<BulkResult>("/admin/practices/bulk", { method: "POST", body: { action, ids } })).data;
   },
 };

@@ -1,4 +1,4 @@
-import type { PracticePlacement } from "@/types/api";
+import type { BulkSkipReason, PracticePlacement } from "@/types/api";
 
 // 860 → "14:20"; null → "—".
 export function formatDuration(seconds: number | null | undefined): string {
@@ -49,3 +49,14 @@ const ICON_THEMES = [
 ] as const;
 
 export const fallbackIconTheme = (id: string) => pick(ICON_THEMES, id);
+
+// Why a bulk action skipped a row (POST /admin/practices/bulk).
+const SKIP_REASON_LABELS: Record<BulkSkipReason, string> = {
+  needs_audio: "needs audio",
+  needs_cover: "needs a cover",
+  already_published: "already published",
+  already_draft: "already a draft",
+  not_found: "no longer exists",
+};
+
+export const skipReasonLabel = (reason: BulkSkipReason): string => SKIP_REASON_LABELS[reason] ?? reason;

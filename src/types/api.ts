@@ -163,3 +163,14 @@ export interface PracticeList {
   practices: StudioPracticeRow[];
   meta: PageMeta; // filtered total
 }
+
+// POST /admin/practices/bulk: 1–100 ids, one transaction. Rows that can't take
+// the action are reported in `skipped`; delete is a soft delete.
+export type BulkAction = "publish" | "unpublish" | "delete";
+export type BulkSkipReason = "not_found" | "needs_audio" | "needs_cover" | "already_published" | "already_draft";
+
+export interface BulkResult {
+  action: BulkAction;
+  updated: string[];
+  skipped: { id: string; reason: BulkSkipReason }[];
+}

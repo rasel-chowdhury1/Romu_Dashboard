@@ -3,6 +3,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { toast } from "sonner";
 import {
   Search,
   Plus,
@@ -21,7 +22,7 @@ import { LoadingScreen } from "@/components/layout/loading-screen";
 import { useApiQuery } from "@/hooks/use-api-query";
 import { categoriesApi } from "@/lib/api/categories";
 import { practicesApi } from "@/lib/api/practices";
-import { errorMessage } from "@/lib/api/errors";
+import { errorMessage, toastApiError } from "@/lib/api/errors";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import {
   fallbackGradient,
@@ -29,9 +30,13 @@ import {
   formatDuration,
   formatSessionLengths,
   placementLabel,
+  skipReasonLabel,
 } from "@/lib/practice-format";
 import { cn } from "@/lib/utils";
 import type {
+  BulkAction,
+  BulkResult,
+  BulkSkipReason,
   PracticeStatusFilter,
   PracticeType,
   StudioBreathingRow,
@@ -94,6 +99,30 @@ function pageItems(current: number, total: number): (number | "gap")[] {
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+const BULK_DONE: Record<BulkAction, { done: string; notDone: string }> = {
+  publish: { done: "Published", notDone: "not published" },
+  unpublish: { done: "Unpublished", notDone: "not unpublished" },
+  delete: { done: "Deleted", notDone: "not deleted" },
+};
+
+// "Published 3 practices", then a warning for the skipped rows grouped by
+// reason: "2 not published · “TEST A”, “TEST B”: needs audio".
+function announceBulkResult(result: BulkResult, titles: Map<string, string>) {
+  const words = BULK_DONE[result.action];
+  if (result.updated.length) {
+    toast.success(`${words.done} ${plural(result.updated.length, "practice", "practices")}`);
+  }
+  if (!result.skipped.length) return;
+
+  const groups = new Map<BulkSkipReason, string[]>();
+  for (const { id, reason } of result.skipped) {
+    const title = titles.get(id);
+    groups.set(reason, [...(groups.get(reason) ?? []), title ? `“${title}”` : "1 practice"]);
+  }
+  const details = [...groups].map(([reason, names]) => `${names.join(", ")}: ${skipReasonLabel(reason)}`);
+  toast.warning(`${result.skipped.length} ${words.notDone}`, { description: details.join(" · ") });
+}
 
 export default function MeditationAndBreathingPage() {
   // useSearchParams needs a Suspense boundary in Next 16.
@@ -227,6 +256,33 @@ function PracticeListPage() {
   const allSelected = rowIds.length > 0 && rowIds.every((id) => selectedIds.includes(id));
   const handleToggleSelectAll = () => setSelectedIds(allSelected ? [] : rowIds);
 
+  // ---- Bulk actions (P6): one request for the selected rows of this page ----
+  const [bulkBusy, setBulkBusy] = useState<BulkAction | null>(null);
+  // The delete confirmation belongs to the selection it was opened for: any
+  // change to the selection (or a query change that hides it) closes it.
+  const [confirmFor, setConfirmFor] = useState<typeof selection | null>(null);
+  const confirmDelete = confirmFor === selection && selectedIds.length > 0;
+
+  const runBulk = async (action: BulkAction) => {
+    const ids = selectedIds;
+    if (!ids.length || bulkBusy) return;
+    // Titles now, for the skipped-rows message after the refetch.
+    const titles = new Map((sameTab?.practices ?? []).map((p) => [p.id, p.title]));
+    setBulkBusy(action);
+    try {
+      const result = await practicesApi.bulk(action, ids);
+      announceBulkResult(result, titles);
+      setConfirmFor(null);
+      setSelectedIds([]);
+    } catch (err) {
+      // One transaction: on an error nothing changed, so the selection stays.
+      toastApiError(err);
+    } finally {
+      setBulkBusy(null);
+      list.refetch();
+    }
+  };
+
   // ---- Category dropdown ----
   const [categoryDropdownOpen, setCategoryDropdownOpen] = useState(false);
   const categoryLabel = !category
@@ -261,7 +317,7 @@ function PracticeListPage() {
       <input
         type="checkbox"
         checked={allSelected}
-        disabled={rowCount === 0}
+        disabled={rowCount === 0 || !!bulkBusy}
         onChange={handleToggleSelectAll}
         aria-label="Select all on this page"
         className="size-4 accent-[#22201E] rounded cursor-pointer disabled:cursor-default"
@@ -274,9 +330,10 @@ function PracticeListPage() {
       <input
         type="checkbox"
         checked={selectedIds.includes(id)}
+        disabled={!!bulkBusy}
         onChange={() => handleToggleSelect(id)}
         aria-label={`Select ${title}`}
-        className="size-4 accent-[#22201E] rounded cursor-pointer"
+        className="size-4 accent-[#22201E] rounded cursor-pointer disabled:cursor-default"
       />
     </td>
   );
@@ -467,8 +524,23 @@ function PracticeListPage() {
         </div>
       </div>
 
-      {/* 4. Bulk actions: selection works, actions arrive with P6 */}
-      <BulkActionBar selectedCount={selectedIds.length} disabled onClear={() => setSelectedIds([])} />
+      {/* 4. Bulk actions (P6) for the selected rows of this page */}
+      <BulkActionBar
+        selectedCount={selectedIds.length}
+        busy={bulkBusy}
+        onPublish={() => void runBulk("publish")}
+        onUnpublish={() => void runBulk("unpublish")}
+        onDelete={() => setConfirmFor(selection)}
+        onClear={() => setSelectedIds([])}
+      />
+      {confirmDelete && (
+        <ConfirmBulkDelete
+          count={selectedIds.length}
+          busy={bulkBusy === "delete"}
+          onCancel={() => setConfirmFor(null)}
+          onConfirm={() => void runBulk("delete")}
+        />
+      )}
 
       {/* 5. Main Table Container */}
       <div className="bg-white rounded-2xl border border-[#EAE5DD] shadow-2xs overflow-hidden">
@@ -740,6 +812,72 @@ function CoverTile({ id, url }: { id: string; url: string | null }) {
     );
   }
   return <div className="size-9 rounded-lg shrink-0 shadow-2xs" style={{ background: fallbackGradient(id) }} />;
+}
+
+// Bulk delete is a soft delete with no restore in the Studio, so it asks first.
+function ConfirmBulkDelete({
+  count,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  count: number;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onCancel();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [busy, onCancel]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel();
+      }}
+    >
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="bulk-delete-title"
+        aria-describedby="bulk-delete-desc"
+        className="bg-white rounded-2xl border border-[#EAE5DD] shadow-xl w-full max-w-sm p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150"
+      >
+        <div>
+          <h2 id="bulk-delete-title" className="text-lg font-bold text-stone-900 leading-tight">
+            Delete {plural(count, "practice", "practices")}?
+          </h2>
+          <p id="bulk-delete-desc" className="text-xs text-stone-500 mt-1.5 leading-relaxed">
+            {count === 1 ? "It" : "They"}&apos;ll be removed from the app and the Studio. This can&apos;t be undone here.
+          </p>
+        </div>
+        <div className="pt-3 border-t border-[#F0ECE5] flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={busy}
+            autoFocus
+            className="px-4 py-2 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={busy}
+            className="px-5 py-2 rounded-full bg-[#E56B55] text-white text-xs font-semibold hover:bg-[#d65c47] transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {busy ? "Deleting…" : "Delete"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 // Uploaded icon, or the default concentric-rings glyph.
