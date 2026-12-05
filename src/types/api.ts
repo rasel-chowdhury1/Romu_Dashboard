@@ -210,7 +210,46 @@ export interface StudioPracticeDetail {
   createdAt: string;
   updatedAt: string;
   meditation: StudioMeditationDetail | null;
-  breathing: unknown; // typed with the breathing edit page
+  breathing: StudioBreathingDetail | null;
+}
+
+export interface BreathingIconInfo {
+  url: string;
+  fileName: string | null;
+  sizeBytes: number | null;
+  width: number | null;
+  height: number | null;
+  format: "svg" | "png" | null;
+}
+
+export interface StudioBreathingDetail {
+  subtitle: string | null;
+  pattern: (BreathingPattern & { phases: { type: "inhale" | "hold" | "exhale"; seconds: number }[] }) | null;
+  sessionLengthsMinutes: number[]; // fixed [1, 3, 5] (B6, read-only)
+  iconUrl: string | null;
+  icon: BreathingIconInfo | null;
+}
+
+// title 1–60, description ≤ 240, subtitle ≤ 60 (trimmed); inhale/exhale whole
+// seconds 1–60, holds 0–60. No publish blocker: the icon is optional.
+export interface BreathingUpdateInput {
+  title?: string;
+  description?: string;
+  subtitle?: string;
+  status?: PracticeStatus;
+  isFeatured?: boolean;
+  isRecommended?: boolean;
+  inhaleSec?: number;
+  holdInSec?: number;
+  exhaleSec?: number;
+  holdOutSec?: number;
+}
+
+export interface BreathingCreateInput extends BreathingUpdateInput {
+  type: "breathing";
+  title: string;
+  inhaleSec: number;
+  exhaleSec: number;
 }
 
 // title 1–60, description ≤ 240, narratorName ≤ 100 (server limits, trimmed).

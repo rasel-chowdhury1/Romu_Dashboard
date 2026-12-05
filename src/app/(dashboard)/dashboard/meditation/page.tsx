@@ -426,7 +426,7 @@ function PracticeListPage() {
           </p>
         </div>
 
-        {/* Top Right Action Button (breathing create comes with its own session) */}
+        {/* Top Right Action Button */}
         <div>
           {tab === "meditation" ? (
             <Link
@@ -438,7 +438,7 @@ function PracticeListPage() {
             </Link>
           ) : (
             <Link
-              href="/dashboard/breathing/edit/b1"
+              href="/dashboard/breathing/new"
               className="inline-flex items-center gap-1.5 bg-[#22201E] text-white px-4 py-2 rounded-full text-xs font-medium hover:bg-[#33302C] transition-colors shadow-2xs cursor-pointer"
             >
               <Plus className="size-3.5" />

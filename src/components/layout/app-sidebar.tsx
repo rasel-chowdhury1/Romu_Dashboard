@@ -71,6 +71,8 @@ function isItemActive(pathname: string, href: string) {
   if (href === "/dashboard/overview") {
     return pathname === "/dashboard/overview" || pathname === "/dashboard";
   }
+  // The breathing editor lives under /dashboard/breathing but belongs to this list.
+  if (href === "/dashboard/meditation" && pathname.startsWith("/dashboard/breathing/")) return true;
   return pathname === href || pathname.startsWith(href + "/");
 }
 

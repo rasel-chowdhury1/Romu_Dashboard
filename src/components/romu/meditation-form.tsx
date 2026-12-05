@@ -4,15 +4,26 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { AlertCircle, ArrowLeft, Info, Loader2, Music, UploadCloud } from "lucide-react";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { Loader2, Music, UploadCloud } from "lucide-react";
 import { ConfirmDeleteDialog } from "@/components/romu/confirm-delete-dialog";
+import {
+  ActionBar,
+  announceReplaced,
+  card,
+  formatBytes,
+  FormHeader,
+  inputClass,
+  isPublishBlocker,
+  PlacementCard,
+  PracticeDetailsCard,
+  SaveErrorBanner,
+  StatusCard,
+} from "@/components/romu/practice-form-parts";
 import { useApiQuery } from "@/hooks/use-api-query";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { categoriesApi } from "@/lib/api/categories";
 import { practicesApi } from "@/lib/api/practices";
 import { ApiError, errorMessage, toastApiError } from "@/lib/api/errors";
-import { formatRelativeTime } from "@/lib/format-relative-time";
 import { AUDIO_ACCEPT, checkAudioFile, checkCoverFile, COVER_ACCEPT } from "@/lib/media-file";
 import { fallbackGradient, formatDuration } from "@/lib/practice-format";
 import { cn } from "@/lib/utils";
@@ -92,23 +103,6 @@ function validate(v: FormValues): FieldErrors {
   return errors;
 }
 
-const formatBytes = (bytes: number | null) => {
-  if (bytes == null) return null;
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-};
-
-const formatDate = (iso: string) =>
-  new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-
-const inputClass = (invalid?: boolean) =>
-  cn(
-    "w-full bg-[#FAF8F5] border rounded-xl px-3.5 py-2.5 text-sm text-stone-900 outline-none focus:bg-white transition-colors",
-    invalid ? "border-[#E56B55] focus:border-[#E56B55]" : "border-[#E2DDD5] focus:border-[#D4704B]",
-  );
-
-const card = "bg-white rounded-2xl border border-[#EAE5DD] shadow-2xs";
-
 interface AudioUpload {
   fileName: string;
   loaded: number;
@@ -181,9 +175,6 @@ export function MeditationForm(props: Props) {
     setSaveError(null);
     if (key === "isFeatured") setReplacedNotice(null);
   };
-
-  const announceReplaced = (replaced: { title: string } | null) =>
-    replaced ? `Replaced “${replaced.title}” as featured.` : null;
 
   const handleSave = async () => {
     if (saving) return;
@@ -274,7 +265,7 @@ export function MeditationForm(props: Props) {
       return { ...p, updatedAt: detail.updatedAt, meditation };
     });
     // A "needs audio/cover before publishing" error may be resolved now.
-    setSaveError((e) => (e && /before publishing/i.test(e) ? null : e));
+    setSaveError((e) => (isPublishBlocker(e) ? null : e));
   };
 
   // A stale or deleted practice found by an upload: same as on save.
@@ -377,7 +368,7 @@ export function MeditationForm(props: Props) {
   // the file fields from before the upload.
   const actionsLocked = busy || uploading;
   const canUpload = !!practice && !busy;
-  const publishBlocked = !!saveError && /before publishing/i.test(saveError);
+  const publishBlocked = isPublishBlocker(saveError);
   const audio = practice?.meditation?.audio ?? null;
   const coverUrl = practice?.meditation?.coverUrl ?? null;
   const categoryList = categories.data;
@@ -391,28 +382,13 @@ export function MeditationForm(props: Props) {
 
   return (
     <div className="p-8 max-w-5xl mx-auto space-y-6">
-      {/* Header */}
-      <div>
-        <Link
-          href={LIST_PATH}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-500 hover:text-stone-900 transition-colors mb-2 cursor-pointer"
-        >
-          <ArrowLeft className="size-3.5" />
-          Meditation & Breathing / {isCreate ? "New" : "Edit"}
-        </Link>
-        <div className="flex items-center gap-3 min-w-0">
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-stone-900 truncate">
-            {values.title.trim() || (isCreate ? "New meditation" : "Untitled meditation")}
-          </h1>
-          <StatusBadge status={practice?.status ?? "draft"}>
-            {practice?.status === "published" ? "Published" : "Draft"}
-          </StatusBadge>
-        </div>
-        <p className="text-xs text-stone-400 mt-1" title={practice ? new Date(practice.updatedAt).toLocaleString() : undefined}>
-          {practice ? `Last saved ${formatRelativeTime(practice.updatedAt).toLowerCase()}` : "Not saved yet"}
-          {dirty && <span className="text-[#B4682F]"> · Unsaved changes</span>}
-        </p>
-      </div>
+      <FormHeader
+        crumb={`Meditation & Breathing / ${isCreate ? "New" : "Edit"}`}
+        backHref={LIST_PATH}
+        title={values.title.trim() || (isCreate ? "New meditation" : "Untitled meditation")}
+        practice={practice}
+        dirty={dirty}
+      />
 
       <form
         className="grid grid-cols-1 md:grid-cols-12 gap-6"
@@ -714,35 +690,17 @@ export function MeditationForm(props: Props) {
 
         {/* Right column */}
         <div className="md:col-span-4 space-y-6">
-          {/* Status */}
-          <div className={cn(card, "p-5 space-y-3", publishBlocked && "border-[#E56B55]")}>
-            <h2 className="text-sm font-bold text-stone-900">Status</h2>
-            <div className="flex items-center bg-[#F1ECE5] p-1 rounded-full" role="radiogroup" aria-label="Status">
-              {(["draft", "published"] as const).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  role="radio"
-                  aria-checked={values.status === s}
-                  disabled={isCreate && s === "published"}
-                  onClick={() => set("status", s)}
-                  className={cn(
-                    "flex-1 py-1.5 rounded-full text-xs font-medium transition-all cursor-pointer text-center disabled:cursor-not-allowed disabled:opacity-50",
-                    values.status === s
-                      ? "bg-[#22201E] text-white shadow-2xs font-semibold"
-                      : "text-stone-600 hover:text-stone-900",
-                  )}
-                >
-                  {s === "draft" ? "Draft" : "Published"}
-                </button>
-              ))}
-            </div>
-            <p className="text-xs text-stone-400 leading-relaxed">
-              {isCreate
+          <StatusCard
+            value={values.status}
+            onChange={(s) => set("status", s)}
+            lockPublished={isCreate}
+            blocked={publishBlocked}
+            hint={
+              isCreate
                 ? "New meditations start as drafts. Once it's created, upload the audio and a cover, then publish."
-                : "Published sessions appear in the app straight away. Drafts stay hidden."}
-            </p>
-          </div>
+                : "Published sessions appear in the app straight away. Drafts stay hidden."
+            }
+          />
 
           {/* Category */}
           <div className={cn(card, "p-5 space-y-3", errors.categoryId && "border-[#E56B55]")}>
@@ -803,101 +761,31 @@ export function MeditationForm(props: Props) {
             {errors.categoryId && <p className="text-xs text-[#E56B55]">{errors.categoryId}</p>}
           </div>
 
-          {/* Placement */}
-          <div className={cn(card, "p-5 space-y-4")}>
-            <h2 className="text-sm font-bold text-stone-900">Placement</h2>
-            <Toggle
-              label="Featured"
-              hint="Hero card on the Home screen"
-              checked={values.isFeatured}
-              onChange={(v) => set("isFeatured", v)}
-            />
-            <Toggle
-              label="Recommended"
-              hint="Shown in “Recommended for you”"
-              checked={values.isRecommended}
-              onChange={(v) => set("isRecommended", v)}
-            />
-            {(replacedNotice || (values.isFeatured && !saved.isFeatured)) && (
-              <div className="flex items-start gap-2.5 bg-[#FEF7E8] border border-[#FCE3B4] rounded-xl p-3 text-xs text-[#7A4E15]">
-                <Info className="size-4 shrink-0 text-[#9E641B] mt-0.5" />
-                <p className="leading-snug">
-                  {replacedNotice ?? "Only one session can be featured. Saving takes the spot from the current featured session, if there is one."}
-                </p>
-              </div>
-            )}
-          </div>
+          <PlacementCard
+            isFeatured={values.isFeatured}
+            isRecommended={values.isRecommended}
+            savedFeatured={saved.isFeatured}
+            replacedNotice={replacedNotice}
+            onChange={set}
+          />
 
-          {/* Created / Updated / Plays */}
-          {practice && (
-            <div className={cn(card, "p-5 space-y-3")}>
-              <h2 className="text-sm font-bold text-stone-900">Details</h2>
-              <div className="space-y-2 text-xs">
-                <div className="flex items-center justify-between text-stone-500">
-                  <span>Created</span>
-                  <span className="font-medium text-stone-800">{formatDate(practice.createdAt)}</span>
-                </div>
-                <div className="flex items-center justify-between text-stone-500">
-                  <span>Updated</span>
-                  <span className="font-medium text-stone-800" title={new Date(practice.updatedAt).toLocaleString()}>
-                    {formatRelativeTime(practice.updatedAt)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-stone-500">
-                  <span>Plays</span>
-                  <span className="font-semibold text-stone-800">{practice.playCount.toLocaleString()}</span>
-                </div>
-              </div>
-            </div>
-          )}
+          {practice && <PracticeDetailsCard practice={practice} playsLabel="Plays" />}
         </div>
 
         {/* Save error (publish blocked, limits, unknown category) */}
-        {saveError && (
-          <div
-            role="alert"
-            className="md:col-span-12 flex items-start gap-2.5 bg-[#FDF0ED] border border-[#F4C7BD] rounded-xl p-3 text-xs text-[#9A3B28]"
-          >
-            <AlertCircle className="size-4 shrink-0 mt-0.5" />
-            <p className="leading-snug">{saveError}</p>
-          </div>
-        )}
+        <SaveErrorBanner message={saveError} />
 
-        {/* Action bar */}
-        <div className="md:col-span-12 pt-4 border-t border-[#EAE5DD] flex items-center justify-between">
-          {practice ? (
-            <button
-              type="button"
-              onClick={() => setConfirmDelete(true)}
-              disabled={actionsLocked}
-              title={uploading ? "Wait for the upload to finish" : undefined}
-              className="text-xs font-semibold text-[#E56B55] hover:text-[#d45842] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Delete meditation
-            </button>
-          ) : (
-            <span />
-          )}
-
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={handleCancel}
-              disabled={busy}
-              className="px-5 py-2 rounded-full border border-[#E2DDD5] bg-white text-xs font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={actionsLocked || (!isCreate && !dirty)}
-              title={uploading ? "Wait for the upload to finish" : undefined}
-              className="px-5 py-2 rounded-full bg-[#22201E] text-white text-xs font-semibold hover:bg-[#383430] transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {saving ? (isCreate ? "Creating…" : "Saving…") : isCreate ? "Create meditation" : "Save changes"}
-            </button>
-          </div>
-        </div>
+        <ActionBar
+          deleteLabel="Delete meditation"
+          onDelete={() => setConfirmDelete(true)}
+          onCancel={handleCancel}
+          saveLabel={saving ? (isCreate ? "Creating…" : "Saving…") : isCreate ? "Create meditation" : "Save changes"}
+          canDelete={!!practice}
+          actionsLocked={actionsLocked}
+          busy={busy}
+          saveDisabled={actionsLocked || (!isCreate && !dirty)}
+          lockedTitle={uploading ? "Wait for the upload to finish" : undefined}
+        />
       </form>
 
       {confirmDelete && practice && (
@@ -913,41 +801,3 @@ export function MeditationForm(props: Props) {
   );
 }
 
-function Toggle({
-  label,
-  hint,
-  checked,
-  onChange,
-}: {
-  label: string;
-  hint: string;
-  checked: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <div>
-        <p className="text-xs font-semibold text-stone-800">{label}</p>
-        <p className="text-[11px] text-stone-400">{hint}</p>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={label}
-        onClick={() => onChange(!checked)}
-        className={cn(
-          "w-11 h-6 rounded-full transition-colors relative cursor-pointer shrink-0",
-          checked ? "bg-[#22201E]" : "bg-stone-200",
-        )}
-      >
-        <span
-          className={cn(
-            "size-4 rounded-full bg-white absolute top-1 transition-transform shadow-2xs",
-            checked ? "left-6" : "left-1",
-          )}
-        />
-      </button>
-    </div>
-  );
-}

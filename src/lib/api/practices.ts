@@ -1,4 +1,6 @@
 import type {
+  BreathingCreateInput,
+  BreathingUpdateInput,
   BulkAction,
   BulkResult,
   MeditationCreateInput,
@@ -43,15 +45,16 @@ export const practicesApi = {
     return (await apiRequest<StudioPracticeDetail>(practicePath(id), { signal })).data;
   },
 
-  // P3 (201). New meditations are created as drafts: publishing needs audio
-  // and a cover, which can only be uploaded once the practice exists.
-  async create(input: MeditationCreateInput): Promise<PracticeWriteResult> {
+  // P3 (201). The Studio creates every practice as a draft: media (audio and
+  // cover, or a breathing icon) can only be uploaded once it exists.
+  async create(input: MeditationCreateInput | BreathingCreateInput): Promise<PracticeWriteResult> {
     return (await apiRequest<PracticeWriteResult>("/admin/practices", { method: "POST", body: input })).data;
   },
 
   // P4: send only changed fields (an empty body is a 400). Publishing a
-  // meditation without audio or a cover is a 400 with the reason.
-  async update(id: string, input: MeditationUpdateInput): Promise<PracticeWriteResult> {
+  // meditation without audio or a cover is a 400 with the reason; breathing
+  // has no publish blocker.
+  async update(id: string, input: MeditationUpdateInput | BreathingUpdateInput): Promise<PracticeWriteResult> {
     return (await apiRequest<PracticeWriteResult>(practicePath(id), { method: "PATCH", body: input })).data;
   },
 
@@ -85,5 +88,14 @@ export const practicesApi = {
     const form = new FormData();
     form.append("cover", file);
     return (await apiRequest<StudioPracticeDetail>(`${practicePath(id)}/cover`, { method: "PUT", body: form })).data;
+  },
+
+  // P9 (breathing only): SVG (sanitized, square) or PNG (square, ≥ 96 px,
+  // scaled to ≤ 512), up to 1 MB (413 above). The old icon file is deleted.
+  // There's no endpoint to remove an icon. Returns the full detail.
+  async uploadIcon(id: string, file: File): Promise<StudioPracticeDetail> {
+    const form = new FormData();
+    form.append("icon", file);
+    return (await apiRequest<StudioPracticeDetail>(`${practicePath(id)}/icon`, { method: "PUT", body: form })).data;
   },
 };

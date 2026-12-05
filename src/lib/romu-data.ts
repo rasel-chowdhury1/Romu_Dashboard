@@ -15,24 +15,6 @@ export interface MeditationItem {
   coverImage?: string;
 }
 
-export interface BreathingItem {
-  id: string;
-  title: string;
-  subtitle: string;
-  pattern: string; // e.g. "4 — 2 — 6"
-  durations: string; // e.g. "1 · 3 · 5 min"
-  status: "published" | "draft";
-  placement: "Featured" | "Recommended" | "—";
-  updated: string;
-  iconBg: string;
-  iconColor: string;
-  inhale?: number;
-  hold1?: number;
-  exhale?: number;
-  hold2?: number;
-  sessionLengths?: string[];
-}
-
 export const INITIAL_MEDITATIONS: MeditationItem[] = [
   {
     id: "1",
@@ -140,60 +122,6 @@ export const INITIAL_MEDITATIONS: MeditationItem[] = [
     updated: "2 weeks ago",
     gradient: { from: "#ABA478", to: "#D3CC9E" },
     description: "Decompress and unpack the accumulated stress and stimulation of your daily routine.",
-  },
-];
-
-export const INITIAL_BREATHING: BreathingItem[] = [
-  {
-    id: "b1",
-    title: "Calm down — long exhale",
-    subtitle: "Settle the nervous system",
-    pattern: "4 — 2 — 6",
-    durations: "1 · 3 · 5 min",
-    status: "published",
-    placement: "Featured",
-    updated: "3 days ago",
-    iconBg: "#E3EFE9",
-    iconColor: "#2A7253",
-    inhale: 4,
-    hold1: 2,
-    exhale: 6,
-    hold2: 0,
-    sessionLengths: ["1 min", "3 min", "5 min"],
-  },
-  {
-    id: "b2",
-    title: "Sleep — 4-7-8",
-    subtitle: "Wind down before bed",
-    pattern: "4 — 7 — 8",
-    durations: "3 · 5 min",
-    status: "draft",
-    placement: "—",
-    updated: "Yesterday",
-    iconBg: "#EAE6DE",
-    iconColor: "#78716C",
-    inhale: 4,
-    hold1: 7,
-    exhale: 8,
-    hold2: 0,
-    sessionLengths: ["3 min", "5 min"],
-  },
-  {
-    id: "b3",
-    title: "Focus — box breathing",
-    subtitle: "Steady attention before work",
-    pattern: "4 — 4 — 4 — 4",
-    durations: "1 · 3 · 5 min",
-    status: "published",
-    placement: "Recommended",
-    updated: "2 days ago",
-    iconBg: "#FDECE7",
-    iconColor: "#D4704B",
-    inhale: 4,
-    hold1: 4,
-    exhale: 4,
-    hold2: 4,
-    sessionLengths: ["1 min", "3 min", "5 min", "10 min"],
   },
 ];
 
