@@ -2,6 +2,7 @@ import React from "react";
 import Link from "next/link";
 import { Users, CreditCard, Music } from "lucide-react";
 import { errorMessage } from "@/lib/api/errors";
+import type { AdminOverviewUsers } from "@/types/api";
 import { SparklineChart } from "./sparkline-chart";
 
 // Library numbers for the Overview (interim, from P1 + C1 until M1 exists).
@@ -19,54 +20,118 @@ interface LibraryCardProps {
   onRetry: () => void;
 }
 
+interface UsersCardProps {
+  users: AdminOverviewUsers | undefined;
+  error: unknown;
+  onRetry: () => void;
+}
+
+interface StatCardsGroupProps extends LibraryCardProps {
+  users: UsersCardProps;
+}
+
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 const cardClass = "bg-white rounded-2xl border border-[#EAE5DD] p-5 flex flex-col justify-between shadow-2xs";
+const chipClass = "inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-xs font-semibold";
 
-export function StatCardsGroup(props: LibraryCardProps) {
+export function StatCardsGroup({ users, ...library }: StatCardsGroupProps) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-      <UsersCard />
+      <UsersCard {...users} />
       <EarningsCard />
-      <LibraryCard {...props} />
+      <LibraryCard {...library} />
     </div>
   );
 }
 
-// MOCK (Phase 4: M1 GET /admin/overview) — every value in this card is hardcoded.
-function UsersCard() {
-  // MOCK: 30-day user trend
-  const usersSparkline = [1000, 1020, 1040, 1060, 1090, 1120, 1150, 1180, 1210, 1240, 1260, 1284];
+// Real (M1 GET /admin/overview, D1): verified users (blocked included), new
+// users in the last 30 UTC days vs the 30 before, running total per day.
+function UsersCard({ users, error, onRetry }: UsersCardProps) {
+  const header = (
+    <div className="flex items-center justify-between text-stone-500 mb-3">
+      <div className="flex items-center gap-2">
+        <Users className="size-4 text-stone-500" />
+        <span className="text-sm font-medium text-stone-700">Users</span>
+      </div>
+      <span className="text-xs text-stone-400">Last 30 days</span>
+    </div>
+  );
+
+  if (!users) {
+    if (error) {
+      return (
+        <div className={cardClass}>
+          <div className="space-y-3">
+            {header}
+            <p className="text-xs text-stone-500">{errorMessage(error, "Couldn't load the user numbers.")}</p>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="text-xs font-semibold text-[#D4704B] hover:text-[#b85b37] cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className={cardClass} aria-busy="true">
+        <div>
+          {header}
+          <div className="h-8 w-40 rounded bg-stone-100 animate-pulse mb-4" />
+          <div className="h-12 w-full rounded bg-stone-100 animate-pulse mb-2" />
+        </div>
+        <div className="pt-3 border-t border-[#F3EFE9]">
+          <div className="h-3 w-32 rounded bg-stone-100 animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  const { total, newLast30Days, newPrevious30Days, changePct, daily } = users;
+  const comparison = `${plural(newLast30Days, "new user", "new users")} vs ${newPrevious30Days.toLocaleString()} in the previous 30 days`;
+
+  let chip: React.ReactNode = null;
+  if (changePct != null) {
+    const tone =
+      changePct > 0 ? "bg-[#EBF5EE] text-[#2D7A58]" : changePct < 0 ? "bg-[#FDECE7] text-[#D44333]" : "bg-[#F1ECE6] text-[#6E645A]";
+    const arrow = changePct > 0 ? "↑" : changePct < 0 ? "↓" : "→";
+    chip = (
+      <div className="flex items-center gap-1.5" title={comparison}>
+        <span className={`${chipClass} ${tone}`}>
+          {arrow} {Math.abs(changePct).toLocaleString(undefined, { maximumFractionDigits: 1 })}%
+        </span>
+        <span className="text-xs text-stone-400">vs previous 30 days</span>
+      </div>
+    );
+  } else if (newLast30Days > 0) {
+    // Nothing to compare with in the previous window.
+    chip = (
+      <span className={`${chipClass} bg-[#F1ECE6] text-[#6E645A]`} title={comparison}>
+        +{newLast30Days.toLocaleString()} new
+      </span>
+    );
+  }
 
   return (
     <div className={cardClass}>
       <div>
-        <div className="flex items-center justify-between text-stone-500 mb-3">
-          <div className="flex items-center gap-2">
-            <Users className="size-4 text-stone-500" />
-            <span className="text-sm font-medium text-stone-700">Users</span>
-          </div>
-          <span className="text-xs text-stone-400">Last 30 days</span>
-        </div>
+        {header}
 
-        <div className="flex items-baseline gap-2 mb-3">
-          <span className="text-3xl font-bold tracking-tight text-stone-900">1,284</span>
-          <div className="flex items-center gap-1.5">
-            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-xs font-semibold bg-[#EBF5EE] text-[#2D7A58]">
-              ↑ 7.2%
-            </span>
-            <span className="text-xs text-stone-400">vs Aug</span>
-          </div>
+        <div className="flex items-baseline gap-2 mb-3 flex-wrap">
+          <span className="text-3xl font-bold tracking-tight text-stone-900">{total.toLocaleString()}</span>
+          {chip}
         </div>
 
         <div className="pt-1 pb-2">
-          <SparklineChart data={usersSparkline} variant="users" height={48} />
+          <SparklineChart data={daily.map((d) => d.total)} variant="users" height={48} />
         </div>
       </div>
 
+      {/* M3: "N on free trial · N subscribed" goes here (hidden until then). */}
       <div className="pt-3 border-t border-[#F3EFE9] text-xs text-stone-500">
-        <span className="font-medium text-stone-700">312</span> on free trial
-        {" · "}
-        <span className="font-medium text-stone-700">972</span> subscribed
+        <span className="font-medium text-stone-700">{newLast30Days.toLocaleString()}</span> new in the last 30 days
       </div>
     </div>
   );

@@ -9,6 +9,7 @@ import { CalloutBanner } from "@/components/romu/callout-banner";
 import { useAuth } from "@/components/auth/auth-provider";
 import { useApiQuery } from "@/hooks/use-api-query";
 import { categoriesApi } from "@/lib/api/categories";
+import { overviewApi } from "@/lib/api/overview";
 import { practicesApi } from "@/lib/api/practices";
 
 // Interim library data until M1 (GET /admin/overview): the practice list
@@ -48,6 +49,7 @@ export default function OverviewPage() {
 
   const practices = useApiQuery(loadPractices, []);
   const categories = useApiQuery((signal) => categoriesApi.list(signal), []);
+  const overview = useApiQuery((signal) => overviewApi.get(signal), []);
 
   const library: OverviewLibrary | undefined =
     practices.data && (categories.data || categories.error)
@@ -99,8 +101,13 @@ export default function OverviewPage() {
         </div>
       </div>
 
-      {/* Users + Earnings are MOCK (Phase 4); Library is real (interim) */}
-      <StatCardsGroup library={library} error={practices.error} onRetry={retryLibrary} />
+      {/* Users is real (M1); Earnings is MOCK (M5); Library is real (interim) */}
+      <StatCardsGroup
+        users={{ users: overview.data?.users, error: overview.error, onRetry: overview.refetch }}
+        library={library}
+        error={practices.error}
+        onRetry={retryLibrary}
+      />
 
       <RecentlyUpdatedTable rows={practices.data?.recent} error={practices.error} onRetry={practices.refetch} />
 

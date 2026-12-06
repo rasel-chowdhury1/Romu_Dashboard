@@ -352,6 +352,28 @@ export interface AdminUserDeleteResult {
   subscription: AdminUserSubscription | null;
 }
 
+// M1 (GET /admin/overview), D1: verified users only (blocked included),
+// joined = createdAt, two rolling 30-day windows of whole UTC days.
+export interface AdminOverviewDay {
+  date: string; // YYYY-MM-DD (UTC)
+  newUsers: number;
+  total: number; // running count at the end of the day
+}
+
+export interface AdminOverviewUsers {
+  total: number;
+  newLast30Days: number;
+  newPrevious30Days: number;
+  changePct: number | null; // null when newPrevious30Days is 0
+  daily: AdminOverviewDay[]; // 30 entries, oldest first, the last is today
+}
+
+// Trial/subscribed (M3) and earnings (M5) blocks come later.
+export interface AdminOverview {
+  users: AdminOverviewUsers;
+  generatedAt: string;
+}
+
 // S4 (GET /admin/settings/plans): static server config, read-only (B3). The
 // real prices are set in App Store Connect and Google Play Console.
 export type PlanPeriod = "month" | "year";

@@ -18,12 +18,15 @@ export function SparklineChart({
   const paddingX = 4;
   const paddingY = 8;
 
-  const min = Math.min(...data);
-  const max = Math.max(...data);
+  // Fewer than two points can't make a line: draw a flat one instead.
+  const series = data.length >= 2 ? data : [data[0] ?? 0, data[0] ?? 0];
+
+  const min = Math.min(...series);
+  const max = Math.max(...series);
   const range = max - min || 1;
 
-  const points = data.map((val, index) => {
-    const x = paddingX + (index / (data.length - 1)) * (width - paddingX * 2);
+  const points = series.map((val, index) => {
+    const x = paddingX + (index / (series.length - 1)) * (width - paddingX * 2);
     const y =
       height -
       paddingY -
