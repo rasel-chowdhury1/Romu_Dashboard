@@ -440,9 +440,60 @@ export interface AdminOverviewUsers {
   subscriptions: { onTrial: number; subscribed: number; cancels: number };
 }
 
-// The earnings block (M5) comes later.
+// M5 earnings (owner only). Production payments (D2), per currency, no FX
+// (D3); amounts in the currency's minor units. Fees and net are estimates.
+export interface AdminEarningsBucket {
+  count: number;
+  grossCents: number;
+}
+
+export interface AdminEarningsTotals {
+  grossCents: number; // charges + refunds
+  storeFeeCents: number; // estimated
+  netCents: number; // estimated: gross − fees
+  payments: number; // charges only (new + renewals)
+  new: AdminEarningsBucket;
+  renewals: AdminEarningsBucket;
+  refunds: AdminEarningsBucket; // grossCents ≤ 0
+}
+
+export interface AdminEarningsWindow {
+  month: string; // YYYY-MM (UTC)
+  from: string;
+  to: string; // exclusive
+  partial: boolean; // the current month to date, or the same elapsed time of the previous one
+}
+
+export interface AdminEarningsSummary {
+  month: string;
+  isCurrentMonth: boolean;
+  range: AdminEarningsWindow;
+  previous: AdminEarningsWindow;
+  feeRate: number; // today's STORE_FEE_RATE, for the label
+  eur: {
+    current: AdminEarningsTotals;
+    previous: AdminEarningsTotals;
+    change: { netPct: number | null; grossPct: number | null; paymentsDiff: number };
+  };
+  otherCurrencies: { currency: string; current: AdminEarningsTotals; previous: AdminEarningsTotals }[];
+  firstMonth: string | null; // month of the earliest production payment
+}
+
+// Overview Earnings card: EUR est. net of the current month to date.
+export interface AdminOverviewEarnings {
+  month: string;
+  partial: boolean;
+  previous: AdminEarningsWindow;
+  netCents: number;
+  previousNetCents: number;
+  changePct: number | null;
+  monthly: { month: string; netCents: number }[]; // 12 entries, the last is the current month
+  otherCurrencyCount: number;
+}
+
 export interface AdminOverview {
   users: AdminOverviewUsers;
+  earnings: AdminOverviewEarnings | null; // null for editors (owner only)
   generatedAt: string;
 }
 

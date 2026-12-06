@@ -2,7 +2,10 @@ import React from "react";
 import Link from "next/link";
 import { Users, CreditCard, Music } from "lucide-react";
 import { errorMessage } from "@/lib/api/errors";
-import type { AdminOverviewUsers } from "@/types/api";
+import { comparisonLabel, monthName } from "@/lib/earnings-format";
+import { formatMoney } from "@/lib/money";
+import type { AdminOverviewEarnings, AdminOverviewUsers } from "@/types/api";
+import { ChangeChip, formatPct } from "./change-chip";
 import { SparklineChart } from "./sparkline-chart";
 
 // Library numbers for the Overview (interim, from P1 + C1 until M1 exists).
@@ -26,19 +29,26 @@ interface UsersCardProps {
   onRetry: () => void;
 }
 
+interface EarningsCardProps {
+  earnings: AdminOverviewEarnings | null | undefined;
+  error: unknown;
+  onRetry: () => void;
+}
+
 interface StatCardsGroupProps extends LibraryCardProps {
   users: UsersCardProps;
+  earnings: EarningsCardProps | null; // null: not shown (editors; earnings are owner only)
 }
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 const cardClass = "bg-white rounded-2xl border border-[#EAE5DD] p-5 flex flex-col justify-between shadow-2xs";
 const chipClass = "inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-xs font-semibold";
 
-export function StatCardsGroup({ users, ...library }: StatCardsGroupProps) {
+export function StatCardsGroup({ users, earnings, ...library }: StatCardsGroupProps) {
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+    <div className={`grid grid-cols-1 gap-5 ${earnings ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
       <UsersCard {...users} />
-      <EarningsCard />
+      {earnings && <EarningsCard {...earnings} />}
       <LibraryCard {...library} />
     </div>
   );
@@ -146,39 +156,84 @@ function UsersCard({ users, error, onRetry }: UsersCardProps) {
   );
 }
 
-// MOCK (Phase 4: M5 GET /admin/earnings/summary) — every value in this card is hardcoded.
-function EarningsCard() {
-  // MOCK: monthly earnings trend
-  const earningsSparkline = [2100, 2250, 2080, 2400, 2300, 2550, 2420, 2680, 2590, 2750, 2680, 2840];
+// Real (M5 via GET /admin/overview `earnings`, owner only): EUR estimated
+// net of the current UTC month to date, compared with the same elapsed time
+// of the previous month; sparkline = EUR est. net of the last 12 months.
+// Other currencies are never added to the € (D3), only mentioned.
+function EarningsCard({ earnings, error, onRetry }: EarningsCardProps) {
+  const header = (label?: string) => (
+    <div className="flex items-center justify-between text-stone-500 mb-3">
+      <Link href="/dashboard/earnings" className="flex items-center gap-2 hover:text-[#D4704B] transition-colors">
+        <CreditCard className="size-4 text-stone-500" />
+        <span className="text-sm font-medium text-stone-700">Earnings</span>
+      </Link>
+      {label && <span className="text-xs text-stone-400">{label}</span>}
+    </div>
+  );
+
+  if (!earnings) {
+    if (error) {
+      return (
+        <div className={cardClass}>
+          <div className="space-y-3">
+            {header()}
+            <p className="text-xs text-stone-500">{errorMessage(error, "Couldn't load the earnings.")}</p>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="text-xs font-semibold text-[#D4704B] hover:text-[#b85b37] cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className={cardClass} aria-busy="true">
+        <div>
+          {header()}
+          <div className="h-8 w-40 rounded bg-stone-100 animate-pulse mb-4" />
+          <div className="h-12 w-full rounded bg-stone-100 animate-pulse mb-2" />
+        </div>
+        <div className="pt-3 border-t border-[#F3EFE9]">
+          <div className="h-3 w-32 rounded bg-stone-100 animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  const { month, partial, netCents, previousNetCents, changePct, previous, monthly, otherCurrencyCount } = earnings;
+  const vs = comparisonLabel(previous);
+  const comparison = `${formatMoney(netCents, "EUR")} vs ${formatMoney(previousNetCents, "EUR")} in ${vs} (estimated net, EUR)`;
 
   return (
     <div className={cardClass}>
       <div>
-        <div className="flex items-center justify-between text-stone-500 mb-3">
-          <div className="flex items-center gap-2">
-            <CreditCard className="size-4 text-stone-500" />
-            <span className="text-sm font-medium text-stone-700">Earnings</span>
-          </div>
-          <span className="text-xs text-stone-400">September</span>
+        {header(`${monthName(month)}${partial ? " so far" : ""}`)}
+
+        <div className="flex items-baseline gap-2 mb-3 flex-wrap">
+          <span className="text-3xl font-bold tracking-tight text-stone-900">{formatMoney(netCents, "EUR")}</span>
+          {changePct != null && (
+            <ChangeChip value={changePct} text={formatPct(changePct)} label={`vs ${vs}`} title={comparison} />
+          )}
         </div>
 
-        <div className="flex items-baseline gap-2 mb-3">
-          <span className="text-3xl font-bold tracking-tight text-stone-900">€2,840</span>
-          <div className="flex items-center gap-1.5">
-            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-xs font-semibold bg-[#EBF5EE] text-[#2D7A58]">
-              ↑ 12%
-            </span>
-            <span className="text-xs text-stone-400">vs Aug</span>
-          </div>
-        </div>
-
-        <div className="pt-1 pb-2">
-          <SparklineChart data={earningsSparkline} variant="earnings" height={48} />
+        <div className="pt-1 pb-2" title="Estimated net per month (EUR), last 12 months">
+          <SparklineChart data={monthly.map((m) => m.netCents)} variant="earnings" height={48} />
         </div>
       </div>
 
       <div className="pt-3 border-t border-[#F3EFE9] text-xs text-stone-400">
-        Net of App Store & Google Play fees
+        Estimated, after App Store &amp; Google Play fees · EUR only
+        {otherCurrencyCount > 0 && (
+          <>
+            {" "}
+            <Link href="/dashboard/earnings" className="text-stone-500 hover:text-[#D4704B] transition-colors">
+              (+{plural(otherCurrencyCount, "other currency", "other currencies")})
+            </Link>
+          </>
+        )}
       </div>
     </div>
   );

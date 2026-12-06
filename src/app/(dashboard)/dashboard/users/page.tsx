@@ -29,6 +29,7 @@ import { useApiQuery } from "@/hooks/use-api-query";
 import { usersApi } from "@/lib/api/users";
 import { ApiError, errorMessage, toastApiError } from "@/lib/api/errors";
 import { formatRelativeTime } from "@/lib/format-relative-time";
+import { formatMoney } from "@/lib/money";
 import { pageItems } from "@/lib/page-items";
 import { cn } from "@/lib/utils";
 import type {
@@ -160,15 +161,6 @@ const formatShortDate = (iso: string) => new Date(iso).toLocaleDateString("en-GB
 
 const formatMinutes = (seconds: number) => `${Math.round(seconds / 60).toLocaleString("en-GB")} min`;
 
-// Payments are integer minor units: divide by the currency's own digits.
-const formatMoney = (minor: number, currency: string) => {
-  try {
-    const fmt = new Intl.NumberFormat("en-GB", { style: "currency", currency });
-    return fmt.format(minor / 10 ** (fmt.resolvedOptions().maximumFractionDigits ?? 2));
-  } catch {
-    return `${(minor / 100).toFixed(2)} ${currency}`;
-  }
-};
 
 const formatFirstPayment = (p: AdminUserFirstPayment) =>
   `${formatMoney(p.grossCents, p.currency)} on ${formatDate(p.occurredAt)}`;

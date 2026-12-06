@@ -37,6 +37,7 @@ type NavGroup = {
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     href: string;
+    ownerOnly?: boolean; // hidden for editors (the API answers 403 too)
   }[];
 };
 
@@ -59,7 +60,7 @@ const NAV_GROUPS: NavGroup[] = [
   },
   {
     title: "REVENUE",
-    items: [{ label: "Earnings", icon: CreditCard, href: "/dashboard/earnings" }],
+    items: [{ label: "Earnings", icon: CreditCard, href: "/dashboard/earnings", ownerOnly: true }],
   },
   {
     title: "SYSTEM",
@@ -158,7 +159,9 @@ export function AppSidebar() {
 
       {/* Nav Content */}
       <SidebarContent className="px-3 py-2 space-y-6">
-        {NAV_GROUPS.map((group) => (
+        {NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !i.ownerOnly || admin?.role === "owner") }))
+          .filter((g) => g.items.length > 0)
+          .map((group) => (
           <div key={group.title} className="space-y-1.5">
             {!collapsed && (
               <p className="px-3 text-[11px] font-bold tracking-[0.12em] text-stone-400 uppercase">

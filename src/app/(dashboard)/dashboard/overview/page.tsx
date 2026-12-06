@@ -121,9 +121,14 @@ export default function OverviewPage() {
         </div>
       </div>
 
-      {/* Users is real (M1); Earnings is MOCK (M5); Library is real (interim) */}
+      {/* Users (M1) and Earnings (M5, owners only) from /admin/overview; Library is real (interim) */}
       <StatCardsGroup
         users={{ users: overview.data?.users, error: overview.error, onRetry: overview.refetch }}
+        earnings={
+          admin?.role === "owner"
+            ? { earnings: overview.data?.earnings, error: overview.error, onRetry: overview.refetch }
+            : null
+        }
         library={library}
         error={practices.error}
         onRetry={retryLibrary}
