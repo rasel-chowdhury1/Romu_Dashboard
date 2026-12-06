@@ -479,6 +479,44 @@ export interface AdminEarningsSummary {
   firstMonth: string | null; // month of the earliest production payment
 }
 
+// M4 payments list (owner only): production payments, newest first, each in
+// its own currency's minor units (D3). Refunds are negative.
+export type AdminPaymentType = "new" | "renewal" | "refund";
+export type AdminPaymentStore = "apple" | "google";
+
+export interface AdminPaymentRow {
+  id: string;
+  occurredAt: string;
+  type: AdminPaymentType;
+  plan: "monthly" | "yearly";
+  store: AdminPaymentStore;
+  currency: string;
+  country: string | null;
+  grossCents: number;
+  storeFeeCents: number; // estimated
+  netCents: number; // estimated
+  customer: {
+    userId: string | null;
+    email: string | null; // as written at purchase time; kept after the account is deleted
+    name: string | null;
+    deleted: boolean; // account gone (or never known)
+  };
+}
+
+export interface AdminPaymentsQuery {
+  searchTerm?: string; // contains, on the customer email
+  store?: AdminPaymentStore;
+  type?: AdminPaymentType;
+  month?: string; // YYYY-MM (UTC)
+  page?: number;
+  limit?: number; // ≤ 100
+}
+
+export interface AdminPaymentList {
+  payments: AdminPaymentRow[];
+  meta: PageMeta;
+}
+
 // Overview Earnings card: EUR est. net of the current month to date.
 export interface AdminOverviewEarnings {
   month: string;
@@ -499,7 +537,7 @@ export interface AdminOverview {
 
 // M2 (GET /admin/audit-logs): every admin write, newest first, with names
 // resolved on the server and a ready-made activity text. Never a user email.
-export type AuditEntityType = "practice" | "category" | "user";
+export type AuditEntityType = "practice" | "category" | "user" | "export";
 
 export interface AuditLogActor {
   id: string | null; // null = "System"

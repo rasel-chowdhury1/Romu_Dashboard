@@ -2,29 +2,67 @@
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Download, ChevronDown, Search, Info, Lock } from "lucide-react";
+import { toast } from "sonner";
+import { Download, ChevronDown, Info, Loader2, Lock } from "lucide-react";
 import { useAuth } from "@/components/auth/auth-provider";
 import { LoadingScreen } from "@/components/layout/loading-screen";
 import { ChangeChip, formatPct } from "@/components/romu/change-chip";
+import {
+  PaymentsTable,
+  PAYMENT_STORES,
+  PAYMENT_TYPES,
+  type PaymentsFilterState,
+} from "@/components/romu/payments-table";
 import { useApiQuery } from "@/hooks/use-api-query";
 import { earningsApi } from "@/lib/api/earnings";
-import { errorMessage } from "@/lib/api/errors";
+import { errorMessage, toastApiError } from "@/lib/api/errors";
+import { paymentsApi } from "@/lib/api/payments";
+import { downloadBlob } from "@/lib/download";
 import { comparisonLabel, currentUtcMonth, monthName, monthsBetween } from "@/lib/earnings-format";
 import { formatMoney } from "@/lib/money";
-import { INITIAL_PAYMENTS, PaymentItem } from "@/lib/romu-data";
 import { cn } from "@/lib/utils";
 import type { AdminEarningsSummary, AdminEarningsTotals } from "@/types/api";
 
-// Revenue → Earnings. KPI cards + month picker + other currencies are real
-// (M5 GET /admin/earnings/summary, owner only). The payments table and
-// Export CSV are still MOCK until M4 / M6b (step 7b).
+// Revenue → Earnings (owner only). KPI cards, month picker and other
+// currencies: M5 GET /admin/earnings/summary. Payments table: M4
+// GET /admin/payments. Export CSV: M6b GET /admin/payments/export.csv.
 
-// ---- URL state: ?month=YYYY-MM (UTC). The current month is the default and
-// is left out. Anything malformed, before 2020-01 or in the future is dropped
-// (the API answers 400 to those).
+// ---- URL state: ?month=2026-11&q=…&store=apple&type=refund&page=2 ----
+// Defaults are left out (the current UTC month, no filters, page 1). Values
+// are sanitized here because the API answers 400 to an unknown value, a
+// search over 100 characters, a month before 2020-01 or in the future, or a
+// page outside 1–10000.
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const readMonth = (raw: string | null, current: string) =>
-  raw && MONTH_RE.test(raw) && raw >= "2020-01" && raw < current ? raw : current;
+const SEARCH_MAX = 100;
+const PAGE_MAX = 10_000;
+
+interface EarningsState extends PaymentsFilterState {
+  month: string;
+}
+
+function readState(params: URLSearchParams, current: string): EarningsState {
+  const rawMonth = params.get("month");
+  const rawStore = params.get("store");
+  const rawType = params.get("type");
+  const rawPage = Number(params.get("page"));
+  return {
+    month: rawMonth && MONTH_RE.test(rawMonth) && rawMonth >= "2020-01" && rawMonth < current ? rawMonth : current,
+    q: (params.get("q") ?? "").trim().slice(0, SEARCH_MAX),
+    store: PAYMENT_STORES.find((s) => s === rawStore) ?? "all",
+    type: PAYMENT_TYPES.find((t) => t === rawType) ?? "all",
+    page: Number.isInteger(rawPage) && rawPage >= 1 ? Math.min(rawPage, PAGE_MAX) : 1,
+  };
+}
+
+function toQueryString(s: EarningsState, current: string): string {
+  const params = new URLSearchParams();
+  if (s.month !== current) params.set("month", s.month);
+  if (s.q) params.set("q", s.q);
+  if (s.store !== "all") params.set("store", s.store);
+  if (s.type !== "all") params.set("type", s.type);
+  if (s.page > 1) params.set("page", String(s.page));
+  return params.toString();
+}
 
 const cardClass = "bg-white rounded-2xl border border-[#EAE5DD] p-5 shadow-2xs space-y-3";
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
@@ -61,20 +99,28 @@ function EarningsContent() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const current = currentUtcMonth();
-  const rawMonth = searchParams.get("month");
-  const month = readMonth(rawMonth, current);
+  const currentQuery = searchParams.toString();
+  const state = useMemo(() => readState(new URLSearchParams(currentQuery), current), [currentQuery, current]);
+  const { month } = state;
+
+  const navigate = useCallback(
+    (patch: Partial<EarningsState>, mode: "push" | "replace" = "push") => {
+      const qs = toQueryString({ ...readState(new URLSearchParams(currentQuery), current), ...patch }, current);
+      const href = qs ? `${pathname}?${qs}` : pathname;
+      if (mode === "push") router.push(href, { scroll: false });
+      else router.replace(href, { scroll: false });
+    },
+    [currentQuery, current, pathname, router]
+  );
 
   // A bad or non-canonical URL is replaced once by its sanitized form.
-  const currentQuery = searchParams.toString();
   useEffect(() => {
-    const canonical = month === current ? "" : `month=${month}`;
-    if (currentQuery !== canonical) router.replace(canonical ? `${pathname}?${canonical}` : pathname, { scroll: false });
-  }, [month, current, currentQuery, pathname, router]);
+    const canonical = toQueryString(state, current);
+    if (canonical !== currentQuery) router.replace(canonical ? `${pathname}?${canonical}` : pathname, { scroll: false });
+  }, [state, current, currentQuery, pathname, router]);
 
-  const selectMonth = useCallback(
-    (m: string) => router.push(m === current ? pathname : `${pathname}?month=${m}`, { scroll: false }),
-    [current, pathname, router]
-  );
+  // The month drives the cards and the table; filters stay, the page resets.
+  const selectMonth = useCallback((m: string) => navigate({ month: m, page: 1 }), [navigate]);
 
   const summary = useApiQuery((signal) => earningsApi.summary(month === current ? undefined : month, signal), [month]);
   // useApiQuery keeps the previous result while another month loads, so the
@@ -82,20 +128,38 @@ function EarningsContent() {
   const firstMonth = summary.data?.firstMonth ?? null;
   const data = summary.data && summary.data.month === month ? summary.data : undefined;
 
-  // MOCK payments table (M4, step 7b).
-  const [payments] = useState<PaymentItem[]>(INITIAL_PAYMENTS);
-  const [storeFilter, setStoreFilter] = useState("all");
-  const [storeDropdownOpen, setStoreDropdownOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const filteredPayments = useMemo(() => {
-    return payments.filter((p) => {
-      const matchesSearch =
-        p.customer.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        p.customerEmail.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesStore = storeFilter === "all" || p.store.toLowerCase() === storeFilter.toLowerCase();
-      return matchesSearch && matchesStore;
-    });
-  }, [payments, searchQuery, storeFilter]);
+  // ---- CSV export (M6b): the table's filters and month, every page ----
+  const [exporting, setExporting] = useState(false);
+  const exportAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => exportAbort.current?.abort(), []);
+
+  const onExport = async () => {
+    if (exporting) return;
+    const controller = new AbortController();
+    exportAbort.current = controller;
+    setExporting(true);
+    try {
+      const blob = await paymentsApi.exportCsv(
+        {
+          month,
+          searchTerm: state.q,
+          store: state.store === "all" ? undefined : state.store,
+          type: state.type === "all" ? undefined : state.type,
+        },
+        controller.signal
+      );
+      downloadBlob(blob, `romu-payments-${month}.csv`);
+      toast.success("Payments exported");
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") return; // left the page
+      toastApiError(err);
+    } finally {
+      if (exportAbort.current === controller) {
+        exportAbort.current = null;
+        setExporting(false);
+      }
+    }
+  };
 
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-6">
@@ -112,15 +176,15 @@ function EarningsContent() {
         <div className="flex items-center gap-3">
           <MonthPicker month={month} current={current} firstMonth={firstMonth} onSelect={selectMonth} />
 
-          {/* MOCK: the payments CSV comes with M6b (step 7b). */}
           <button
             type="button"
-            disabled
-            title="Available with the payments list"
-            className="inline-flex items-center gap-1.5 bg-white border border-[#E2DDD5] text-stone-400 px-4 py-2 rounded-full text-xs font-semibold shadow-2xs cursor-not-allowed"
+            onClick={onExport}
+            disabled={exporting}
+            title={`Payments for ${monthName(month, { year: true })} with the table's filters`}
+            className="inline-flex items-center gap-1.5 bg-white border border-[#E2DDD5] text-stone-700 px-4 py-2 rounded-full text-xs font-semibold hover:bg-stone-50 transition-colors shadow-2xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <Download className="size-3.5" />
-            Export CSV
+            {exporting ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+            {exporting ? "Exporting…" : "Export CSV"}
           </button>
         </div>
       </div>
@@ -143,102 +207,13 @@ function EarningsContent() {
         <SummarySkeleton />
       )}
 
-      {/* 3. Payments Table Card: MOCK until M4 (step 7b) */}
-      <div className="bg-white rounded-2xl border border-[#EAE5DD] shadow-2xs overflow-hidden">
-        <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#F0ECE5]">
-          <div>
-            <h2 className="text-base font-bold text-stone-900 leading-tight">Payments</h2>
-            <p className="text-xs text-amber-700 mt-0.5">Sample data · the payments list arrives in the next update</p>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="relative w-64">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-stone-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search customer"
-                className="w-full bg-[#FAF8F5] border border-[#E2DDD5] rounded-full pl-9 pr-4 py-1.5 text-xs text-stone-900 placeholder:text-stone-400 outline-none focus:border-[#D4704B] focus:bg-white transition-colors"
-              />
-            </div>
-
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setStoreDropdownOpen(!storeDropdownOpen)}
-                className="inline-flex items-center gap-2 bg-[#FAF8F5] border border-[#E2DDD5] rounded-full px-3.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
-              >
-                <span>{storeFilter === "all" ? "All stores" : storeFilter}</span>
-                <ChevronDown className="size-3.5 text-stone-400" />
-              </button>
-              {storeDropdownOpen && (
-                <div className="absolute right-0 mt-2 w-36 bg-white border border-[#EAE5DD] rounded-xl shadow-lg py-1.5 z-20">
-                  {["all", "Apple", "Google"].map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => {
-                        setStoreFilter(s);
-                        setStoreDropdownOpen(false);
-                      }}
-                      className={cn(
-                        "w-full text-left px-3.5 py-1.5 text-xs capitalize transition-colors",
-                        storeFilter === s ? "bg-[#F3EFEA] font-semibold text-stone-900" : "text-stone-600 hover:bg-stone-50"
-                      )}
-                    >
-                      {s === "all" ? "All stores" : s}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-[#F0ECE5] text-[11px] font-semibold tracking-wider text-stone-400 uppercase bg-[#FAF8F5]/50">
-                <th className="py-3 px-5 font-semibold">CUSTOMER</th>
-                <th className="py-3 px-4 font-semibold">DATE</th>
-                <th className="py-3 px-4 font-semibold">PLAN</th>
-                <th className="py-3 px-4 font-semibold">STORE</th>
-                <th className="py-3 px-4 font-semibold">TYPE</th>
-                <th className="py-3 px-5 text-right font-semibold">AMOUNT</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#F3EFE9]">
-              {filteredPayments.map((p) => (
-                <tr key={p.id} className="hover:bg-[#FAF8F5]/80 transition-colors group">
-                  <td className="py-3.5 px-5">
-                    <div className="flex items-center gap-3">
-                      <div className="size-9 rounded-full bg-[#EBDCCB] text-[#574A3D] flex items-center justify-center font-semibold text-xs shrink-0 shadow-2xs">
-                        {p.initials}
-                      </div>
-                      <div>
-                        <p className="font-semibold text-stone-900 leading-tight">{p.customer}</p>
-                        <p className="text-xs text-stone-400 mt-0.5">{p.customerEmail}</p>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="py-3.5 px-4 whitespace-nowrap text-stone-600 text-xs">{p.date}</td>
-                  <td className="py-3.5 px-4 whitespace-nowrap text-stone-600 text-xs font-medium">{p.plan}</td>
-                  <td className="py-3.5 px-4 whitespace-nowrap text-stone-600 text-xs">{p.store}</td>
-                  <td className="py-3.5 px-4 whitespace-nowrap">
-                    <TypeBadge type={p.type} />
-                  </td>
-                  <td className="py-3.5 px-5 text-right whitespace-nowrap font-mono font-semibold text-xs">
-                    <span className={p.isRefund ? "text-[#D44333]" : "text-stone-900"}>{p.amount}</span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="p-4 border-t border-[#F0ECE5] text-xs text-stone-400">Sample rows, not real payments</div>
-      </div>
+      {/* 3. Payments (M4): the month above plus the table's own filters */}
+      <PaymentsTable
+        month={month}
+        filters={state}
+        onChange={navigate}
+        eurNetCents={data?.eur.current.netCents}
+      />
 
       {/* 4. Bottom Notice Banner */}
       <div className="flex items-start sm:items-center gap-3 px-4 py-3 rounded-xl border border-[#F0DFD3] bg-[#FBF1EB] text-xs text-[#7A4427]">
@@ -493,35 +468,4 @@ function SummarySkeleton() {
       ))}
     </div>
   );
-}
-
-function TypeBadge({ type }: { type: PaymentItem["type"] }) {
-  switch (type) {
-    case "Renewal":
-      return (
-        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#EFECE6] text-[#78716C]">
-          Renewal
-        </span>
-      );
-    case "New":
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#EBF5EE] text-[#2D7A58] border border-[#D0EAD9]">
-          <span className="size-1.5 rounded-full bg-[#2D7A58]" />
-          New
-        </span>
-      );
-    case "Refund":
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#FDECE7] text-[#D44333] border border-[#F7D2C7]">
-          <span className="size-1.5 rounded-full bg-[#D44333]" />
-          Refund
-        </span>
-      );
-    default:
-      return (
-        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-stone-100 text-stone-700">
-          {type}
-        </span>
-      );
-  }
 }
