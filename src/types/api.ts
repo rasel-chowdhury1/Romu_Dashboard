@@ -374,6 +374,45 @@ export interface AdminOverview {
   generatedAt: string;
 }
 
+// M2 (GET /admin/audit-logs): every admin write, newest first, with names
+// resolved on the server and a ready-made activity text. Never a user email.
+export type AuditEntityType = "practice" | "category" | "user";
+
+export interface AuditLogActor {
+  id: string | null; // null = "System"
+  name: string; // full admin name, "System" or "Deleted admin"
+}
+
+export interface AuditLogEntity {
+  type: AuditEntityType;
+  id: string;
+  name: string; // live name, else snapshot, else "Deleted practice" etc.
+  deleted: boolean; // gone, or a soft-deleted practice
+  practiceType: PracticeType | null;
+}
+
+export interface AuditLogItem {
+  id: string;
+  action: string;
+  createdAt: string;
+  actor: AuditLogActor;
+  entity: AuditLogEntity;
+  text: string; // "Rasel updated the cover"
+}
+
+export interface AuditLogQuery {
+  entityType?: AuditEntityType;
+  entityIds?: string[]; // at most 20
+  latest?: boolean; // newest entry per listed entity; needs entityIds
+  page?: number;
+  limit?: number; // 1–50
+}
+
+export interface AuditLogList {
+  items: AuditLogItem[];
+  meta: PageMeta;
+}
+
 // S4 (GET /admin/settings/plans): static server config, read-only (B3). The
 // real prices are set in App Store Connect and Google Play Console.
 export type PlanPeriod = "month" | "year";

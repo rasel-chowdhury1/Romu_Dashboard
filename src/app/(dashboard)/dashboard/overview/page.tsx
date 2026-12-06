@@ -11,6 +11,8 @@ import { useApiQuery } from "@/hooks/use-api-query";
 import { categoriesApi } from "@/lib/api/categories";
 import { overviewApi } from "@/lib/api/overview";
 import { practicesApi } from "@/lib/api/practices";
+import { auditLogsApi } from "@/lib/api/audit-logs";
+import type { AuditLogItem } from "@/types/api";
 
 // Interim library data until M1 (GET /admin/overview): the practice list
 // returns one type per call (8 per page, newest update first) plus counts
@@ -26,6 +28,17 @@ async function loadPractices(signal: AbortSignal) {
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
     .slice(0, RECENT_ROWS);
   return { counts: meditations.counts, drafts: meditationDrafts.meta.total, recent };
+}
+
+// M2: the newest audit entry of each row's practice, by practice id. Rows
+// without an entry (data seeded outside the Studio) just show no text.
+async function loadActivity(ids: string[], signal: AbortSignal): Promise<Map<string, AuditLogItem>> {
+  if (!ids.length) return new Map();
+  const { items } = await auditLogsApi.list(
+    { entityType: "practice", entityIds: ids, latest: true, limit: ids.length },
+    signal,
+  );
+  return new Map(items.map((item) => [item.entity.id, item]));
 }
 
 // "Good morning, Amanda" from the signed-in admin's first name and the
@@ -50,6 +63,13 @@ export default function OverviewPage() {
   const practices = useApiQuery(loadPractices, []);
   const categories = useApiQuery((signal) => categoriesApi.list(signal), []);
   const overview = useApiQuery((signal) => overviewApi.get(signal), []);
+  // Re-runs whenever the rows change (a refetch of the same rows reloads the
+  // text too, through the practices' updatedAt).
+  const recentKey = practices.data?.recent.map((r) => `${r.id}@${r.updatedAt}`).join(",") ?? "";
+  const activity = useApiQuery(
+    (signal) => loadActivity(practices.data?.recent.map((r) => r.id) ?? [], signal),
+    [recentKey],
+  );
 
   const library: OverviewLibrary | undefined =
     practices.data && (categories.data || categories.error)
@@ -109,7 +129,13 @@ export default function OverviewPage() {
         onRetry={retryLibrary}
       />
 
-      <RecentlyUpdatedTable rows={practices.data?.recent} error={practices.error} onRetry={practices.refetch} />
+      {/* Activity text (M2) is optional: if it fails, the rows still show. */}
+      <RecentlyUpdatedTable
+        rows={practices.data?.recent}
+        activity={activity.isLoading ? undefined : (activity.data ?? null)}
+        error={practices.error}
+        onRetry={practices.refetch}
+      />
 
       <CalloutBanner type="tip">
         Changes publish to the app instantly. Use Draft to prepare a session before it goes live.

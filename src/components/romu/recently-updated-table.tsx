@@ -8,22 +8,39 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { errorMessage } from "@/lib/api/errors";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { formatDuration, placementLabel } from "@/lib/practice-format";
-import type { StudioPracticeRow } from "@/types/api";
+import type { AuditLogItem, StudioPracticeRow } from "@/types/api";
 
 export const RECENT_ROWS = 6;
 
 interface Props {
   rows: StudioPracticeRow[] | undefined; // newest update first, both types
+  // Newest audit entry per practice id (M2): undefined while loading, null
+  // when it couldn't be loaded (rows still show, without text).
+  activity: Map<string, AuditLogItem> | null | undefined;
   error: unknown;
   onRetry: () => void;
 }
 
 const editHref = (row: StudioPracticeRow) => `/dashboard/${row.type}/edit/${row.id}`;
 
-// Interim (B7): the latest edited practices from the practice list (P1).
-// The design's activity notes ("Cover replaced", "Published", …) need the
-// audit-log API (Phase 4, M2) and aren't shown until then.
-export function RecentlyUpdatedTable({ rows, error, onRetry }: Props) {
+// "Rasel updated the cover" above the relative time; a short bar while the
+// audit log loads; nothing when the practice has no entry or it failed.
+function ActivityLine({ entry }: { entry: AuditLogItem | null | undefined }) {
+  if (entry === undefined) return <div className="h-2.5 w-28 mb-1 rounded bg-stone-100 animate-pulse" />;
+  if (!entry) return null;
+  return (
+    <p
+      className="font-medium text-stone-600 max-w-[14rem] truncate"
+      title={`${entry.text} · ${new Date(entry.createdAt).toLocaleString()}`}
+    >
+      {entry.text}
+    </p>
+  );
+}
+
+// The latest edited practices from the practice list (P1, B7), each with its
+// newest audit entry as the activity line ("Rasel updated the cover", M2).
+export function RecentlyUpdatedTable({ rows, activity, error, onRetry }: Props) {
   return (
     <div className="bg-white rounded-2xl border border-[#EAE5DD] shadow-2xs overflow-hidden">
       <div className="p-5 flex items-center justify-between border-b border-[#F0ECE5]">
@@ -121,11 +138,11 @@ export function RecentlyUpdatedTable({ rows, error, onRetry }: Props) {
                         <PlacementBadge placement={placementLabel(row.placement)} />
                       </td>
 
-                      <td
-                        className="py-3.5 px-5 whitespace-nowrap text-xs text-stone-400"
-                        title={new Date(row.updatedAt).toLocaleString()}
-                      >
-                        {formatRelativeTime(row.updatedAt)}
+                      <td className="py-3.5 px-5 whitespace-nowrap text-xs">
+                        <ActivityLine entry={activity === undefined ? undefined : (activity?.get(row.id) ?? null)} />
+                        <span className="text-stone-400" title={new Date(row.updatedAt).toLocaleString()}>
+                          {formatRelativeTime(row.updatedAt)}
+                        </span>
                       </td>
                     </tr>
                   ))
