@@ -120,6 +120,65 @@ export async function apiRequest<T>(path: string, options: Omit<RequestOptions, 
   }
 }
 
+// ---- File downloads (CSV exports, M6) ----
+// A non-JSON success body comes back as a Blob; failures still carry the API's
+// JSON envelope (400/403/429/500) and become an ApiError like any call.
+async function rawDownload(path: string, token: string | null, signal?: AbortSignal): Promise<Blob> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: "same-origin",
+      cache: "no-store",
+      signal,
+    });
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") throw err;
+    throw new ApiError(0, "Can't reach the server. Check your connection and try again.");
+  }
+
+  if (res.ok) {
+    try {
+      return await res.blob();
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") throw err;
+      // The server cuts the connection when the export fails mid-stream.
+      throw new ApiError(0, "The download was interrupted. Please try again.");
+    }
+  }
+
+  let json: ApiEnvelope<unknown> | null = null;
+  try {
+    json = (await res.json()) as ApiEnvelope<unknown>;
+  } catch {
+    // Non-JSON (e.g. the proxy's own error page)
+  }
+  throw new ApiError(
+    res.status,
+    json?.message ||
+      (!json && res.status >= 500
+        ? "Can't reach the Romù API server. Please try again in a moment."
+        : `Something went wrong (HTTP ${res.status}). Please try again.`),
+    json?.errorSources ?? [],
+  );
+}
+
+// Authenticated download, with the same single refresh-and-retry on 401.
+export async function apiDownload(path: string, signal?: AbortSignal): Promise<Blob> {
+  try {
+    return await rawDownload(path, accessToken, signal);
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.status !== 401) throw err;
+
+    const session = await refreshSession().catch(() => null);
+    if (!session) {
+      sessionEndedHandler?.();
+      throw err;
+    }
+    return rawDownload(path, session.accessToken, signal);
+  }
+}
+
 // Unauthenticated call (sign-in, password reset).
 export const publicRequest = <T>(path: string, options: Omit<RequestOptions, "token"> = {}) =>
   rawRequest<T>(path, options);

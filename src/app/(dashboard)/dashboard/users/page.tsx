@@ -18,7 +18,11 @@ import {
   ShieldCheck,
   Trash2,
   AlertTriangle,
+  Download,
+  Loader2,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/auth-provider";
+import { downloadBlob, localDateStamp } from "@/lib/download";
 import { ConfirmDeleteDialog } from "@/components/romu/confirm-delete-dialog";
 import { LoadingScreen } from "@/components/layout/loading-screen";
 import { useApiQuery } from "@/hooks/use-api-query";
@@ -43,7 +47,7 @@ import type {
 } from "@/types/api";
 
 // Users (U1 list, U2 block/unblock, M7 delete, M3 subscription status,
-// counts, filters and detail). Export CSV waits for M6.
+// counts, filters and detail, M6a CSV export for owners).
 
 const STORE_LABEL: Record<AdminUserSubscription["store"], string> = { apple: "the App Store", google: "Google Play" };
 const STORE_NAME: Record<AdminUserSubscription["store"], string> = { apple: "App Store", google: "Google Play" };
@@ -483,6 +487,43 @@ function UsersListPage() {
     }),
     [queryKey]
   );
+  // ---- CSV export (M6a): owners only; the server checks the role too ----
+  // Same filters and sort as the list above, no paging.
+  const { admin } = useAuth();
+  const canExport = admin?.role === "owner";
+  const [exporting, setExporting] = useState(false);
+  const exportAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => exportAbort.current?.abort(), []);
+
+  const onExport = async () => {
+    if (exporting) return;
+    const controller = new AbortController();
+    exportAbort.current = controller;
+    setExporting(true);
+    try {
+      const blob = await usersApi.exportCsv(
+        {
+          searchTerm: q,
+          subscriptionStatus: card === "all" ? undefined : CARD_STATUSES[card],
+          plan: plan === "all" ? undefined : plan,
+          joined: joined === "any" ? undefined : joined,
+          sort,
+        },
+        controller.signal
+      );
+      downloadBlob(blob, `romu-users-${localDateStamp()}.csv`);
+      toast.success("Users exported");
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") return; // left the page
+      toastApiError(err);
+    } finally {
+      if (exportAbort.current === controller) {
+        exportAbort.current = null;
+        setExporting(false);
+      }
+    }
+  };
+
   // Status cards and the header count: every user, whatever the filters.
   const counts = useApiQuery((signal) => usersApi.counts(signal));
   const countsData: AdminUserCounts | undefined = counts.data;
@@ -613,7 +654,7 @@ function UsersListPage() {
 
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-6">
-      {/* 1. Page Header (Export CSV waits for M6) */}
+      {/* 1. Page Header (+ Export CSV for owners, M6a) */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <span className="text-xs font-semibold tracking-wider text-stone-400">People / Users</span>
@@ -633,6 +674,19 @@ function UsersListPage() {
             read-only, subscriptions are managed by Apple and Google
           </p>
         </div>
+        {canExport && (
+          <button
+            type="button"
+            onClick={onExport}
+            disabled={exporting}
+            aria-busy={exporting}
+            title="Download the users matching the current filters as a CSV file"
+            className="inline-flex items-center gap-1.5 self-start md:self-auto bg-white border border-[#E2DDD5] text-stone-700 px-4 py-2 rounded-full text-xs font-semibold hover:bg-stone-50 transition-colors shadow-2xs cursor-pointer disabled:cursor-wait disabled:opacity-70 disabled:hover:bg-white"
+          >
+            {exporting ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+            {exporting ? "Exporting…" : "Export CSV"}
+          </button>
+        )}
       </div>
 
       {/* 2. Status cards (M3): counts over all users; a click filters the list */}
