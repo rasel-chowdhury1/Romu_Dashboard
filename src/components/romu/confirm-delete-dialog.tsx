@@ -16,6 +16,7 @@ export function ConfirmDeleteDialog({
   confirmLabel = "Delete",
   busyLabel = "Deleting…",
   tone = "danger",
+  confirmDisabled = false,
 }: {
   title: string;
   description: React.ReactNode;
@@ -25,6 +26,8 @@ export function ConfirmDeleteDialog({
   confirmLabel?: string;
   busyLabel?: string;
   tone?: "danger" | "neutral";
+  // Holds only the confirm button (e.g. while a check loads); Cancel still works.
+  confirmDisabled?: boolean;
 }) {
   const titleId = useId();
   const descId = useId();
@@ -72,7 +75,7 @@ export function ConfirmDeleteDialog({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             className={cn(
               "px-5 py-2 rounded-full text-white text-xs font-semibold transition-colors shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
               tone === "danger" ? "bg-[#E56B55] hover:bg-[#d65c47]" : "bg-[#22201E] hover:bg-[#383430]"

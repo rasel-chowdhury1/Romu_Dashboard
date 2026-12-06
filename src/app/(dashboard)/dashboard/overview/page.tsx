@@ -6,6 +6,7 @@ import { Search, Plus } from "lucide-react";
 import { StatCardsGroup, type OverviewLibrary } from "@/components/romu/stat-cards-group";
 import { RECENT_ROWS, RecentlyUpdatedTable } from "@/components/romu/recently-updated-table";
 import { CalloutBanner } from "@/components/romu/callout-banner";
+import { useAuth } from "@/components/auth/auth-provider";
 import { useApiQuery } from "@/hooks/use-api-query";
 import { categoriesApi } from "@/lib/api/categories";
 import { practicesApi } from "@/lib/api/practices";
@@ -26,7 +27,22 @@ async function loadPractices(signal: AbortSignal) {
   return { counts: meditations.counts, drafts: meditationDrafts.meta.total, recent };
 }
 
+// "Good morning, Amanda" from the signed-in admin's first name and the
+// browser clock; "Welcome back" when the admin has no name.
+function greetingFor(name: string | undefined, now = new Date()) {
+  const first = name?.trim().split(/\s+/)[0];
+  if (!first) return "Welcome back";
+  const hour = now.getHours();
+  const part = hour >= 5 && hour < 12 ? "morning" : hour >= 12 && hour < 18 ? "afternoon" : "evening";
+  return `Good ${part}, ${first}`;
+}
+
 export default function OverviewPage() {
+  // The page renders only on the client behind AuthGate, so the clock can't
+  // differ between server and client.
+  const { admin } = useAuth();
+  const greeting = greetingFor(admin?.name);
+
   // MOCK: the header search box isn't wired to anything yet.
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -55,8 +71,7 @@ export default function OverviewPage() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <span className="text-xs font-semibold tracking-wider text-stone-400 uppercase">Overview</span>
-          {/* MOCK: greeting and name are hardcoded */}
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-stone-900 mt-0.5">Good morning, Amanda</h1>
+          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-stone-900 mt-0.5">{greeting}</h1>
           <p className="text-sm text-stone-500 mt-1">Here&apos;s what&apos;s live in the app today.</p>
         </div>
 

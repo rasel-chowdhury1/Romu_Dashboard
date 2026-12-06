@@ -327,6 +327,31 @@ export interface AdminUserStatusResult {
   blockedAt: string | null;
 }
 
+// The user's live production subscription (sandbox never shown, D2).
+// renewsAt is set only while auto-renew is on.
+export interface AdminUserSubscription {
+  store: "apple" | "google";
+  plan: "monthly" | "yearly";
+  status: "trial" | "active" | "cancelled" | "grace_period";
+  autoRenew: boolean;
+  renewsAt: string | null;
+  currentPeriodEnd: string;
+  trialEndsAt: string | null;
+  manageUrl: string;
+}
+
+// GET /admin/users/:id. M3 adds subscription history, first payment,
+// favourites and device.
+export interface AdminUserDetail extends AdminUserRow {
+  subscription: AdminUserSubscription | null;
+}
+
+// M7 (DELETE /admin/users/:id): the store subscription is not cancelled.
+export interface AdminUserDeleteResult {
+  id: string;
+  subscription: AdminUserSubscription | null;
+}
+
 // S4 (GET /admin/settings/plans): static server config, read-only (B3). The
 // real prices are set in App Store Connect and Google Play Console.
 export type PlanPeriod = "month" | "year";

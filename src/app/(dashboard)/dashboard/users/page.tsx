@@ -16,6 +16,8 @@ import {
   Info,
   RotateCw,
   ShieldCheck,
+  Trash2,
+  AlertTriangle,
 } from "lucide-react";
 import { ConfirmDeleteDialog } from "@/components/romu/confirm-delete-dialog";
 import { LoadingScreen } from "@/components/layout/loading-screen";
@@ -25,11 +27,13 @@ import { ApiError, errorMessage, toastApiError } from "@/lib/api/errors";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { pageItems } from "@/lib/page-items";
 import { cn } from "@/lib/utils";
-import type { AdminUserRow, AdminUsersSort, AdminUserStatus } from "@/types/api";
+import type { AdminUserRow, AdminUsersSort, AdminUserStatus, AdminUserSubscription } from "@/types/api";
 
-// Users (U1 list, U2 block/unblock). Subscription data (plan, renewal, store,
-// first charge), the status cards, the plan/joined filters, Export CSV and
-// Delete wait for the Phase 4 APIs (B4): they are hidden or shown as "—".
+// Users (U1 list, U2 block/unblock, M7 delete). Subscription data (plan,
+// renewal, store, first charge), the status cards, the plan/joined filters
+// and Export CSV wait for M3/M6 (B4): they are hidden or shown as "—".
+
+const STORE_LABEL: Record<AdminUserSubscription["store"], string> = { apple: "the App Store", google: "Google Play" };
 
 // ---- URL state: ?q=…&status=blocked&sort=name&page=2 ----
 // Defaults are left out. Values are sanitized here because the API answers
@@ -323,12 +327,22 @@ function UsersListPage() {
     if (pageOverflow) navigate({ page: lastPage }, "replace");
   }, [pageOverflow, lastPage, navigate]);
 
-  // ---- Detail modal + block/unblock (U2) ----
+  // ---- Detail modal + block/unblock (U2) + delete (M7) ----
   // The modal keeps its own copy, so it stays open when a status filter
   // drops the row from the list after a block.
   const [selected, setSelected] = useState<AdminUserRow | null>(null);
-  const [confirmAction, setConfirmAction] = useState<AdminUserStatus | null>(null);
+  const [confirmAction, setConfirmAction] = useState<AdminUserStatus | "delete" | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
+
+  // Live production subscription of the open user, for the delete warning
+  // (D5). undefined while loading or after an error.
+  const selectedId = selected?.id ?? null;
+  const detail = useApiQuery(
+    (signal) => (selectedId ? usersApi.get(selectedId, signal) : Promise.resolve(null)),
+    [selectedId]
+  );
+  const detailReady = !detail.isLoading && !detail.error && !!selectedId && detail.data?.id === selectedId;
+  const liveSub = detailReady ? detail.data!.subscription : undefined;
 
   const closeModal = useCallback(() => {
     if (statusBusy) return;
@@ -349,7 +363,7 @@ function UsersListPage() {
   const applyStatus = async () => {
     const user = selected;
     const next = confirmAction;
-    if (!user || !next || statusBusy) return;
+    if (!user || !next || next === "delete" || statusBusy) return;
     setStatusBusy(true);
     try {
       const result = await usersApi.setStatus(user.id, next);
@@ -364,6 +378,33 @@ function UsersListPage() {
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         toast.error("This user no longer exists");
+        setConfirmAction(null);
+        setSelected(null);
+        list.refetch();
+        allUsers.refetch();
+      } else {
+        toastApiError(err);
+      }
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
+  // M7. The store subscription isn't cancelled: the dialog warns first (D5).
+  const deleteUser = async () => {
+    const user = selected;
+    if (!user || confirmAction !== "delete" || statusBusy) return;
+    setStatusBusy(true);
+    try {
+      await usersApi.remove(user.id);
+      toast.success(`Deleted ${user.email}`);
+      setConfirmAction(null);
+      setSelected(null);
+      list.refetch();
+      allUsers.refetch();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        toast.error("This user was already deleted");
         setConfirmAction(null);
         setSelected(null);
         list.refetch();
@@ -732,7 +773,7 @@ function UsersListPage() {
               </div>
             </div>
 
-            {/* Section 3: ACCOUNT ACTIONS (Delete hidden until M7, B4) */}
+            {/* Section 3: ACCOUNT ACTIONS (block/unblock U2, delete M7) */}
             <div className="space-y-2">
               <span className="text-[11px] font-bold tracking-wider text-stone-400 uppercase">ACCOUNT ACTIONS</span>
               {selected.status === "active" ? (
@@ -775,6 +816,26 @@ function UsersListPage() {
                   </button>
                 </div>
               )}
+
+              <div className="flex items-center justify-between gap-3 border border-[#F7D2C7] rounded-2xl p-3.5 bg-white">
+                <div className="flex items-start gap-2.5">
+                  <Trash2 className="size-4 text-[#D44333] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-semibold text-stone-900">Delete account</p>
+                    <p className="text-[11px] text-stone-400">
+                      Permanently removes the account and its data. Doesn&apos;t cancel a store subscription.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction("delete")}
+                  disabled={statusBusy}
+                  className="px-3.5 py-1.5 rounded-full border border-[#F7D2C7] text-xs font-semibold text-[#D44333] hover:bg-[#FFF5F2] transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  Delete
+                </button>
+              </div>
             </div>
 
             {/* Modal Footer */}
@@ -801,7 +862,7 @@ function UsersListPage() {
       )}
 
       {/* 5. Block / unblock confirmation (B5) */}
-      {selected && confirmAction && (
+      {selected && confirmAction && confirmAction !== "delete" && (
         <ConfirmDeleteDialog
           title={confirmAction === "blocked" ? "Block this account?" : "Unblock this account?"}
           description={
@@ -825,6 +886,90 @@ function UsersListPage() {
           tone={confirmAction === "blocked" ? "danger" : "neutral"}
         />
       )}
+
+      {/* 6. Delete confirmation (M7). Warns about a renewing store subscription (D5). */}
+      {selected && confirmAction === "delete" && (
+        <ConfirmDeleteDialog
+          title="Delete this account?"
+          description={
+            <>
+              <p className="font-semibold text-stone-800 break-words">
+                {selected.name ? `${selected.name} · ` : ""}
+                {selected.email}
+              </p>
+              <p className="mt-1.5">
+                Deletes the account, sign-ins, favourites and practice history, and signs them out everywhere. This
+                can&apos;t be undone. Payment records are kept without the user.
+              </p>
+              <DeleteSubscriptionNote
+                loading={!detailReady && !detail.error}
+                failed={!!detail.error}
+                onRetry={detail.refetch}
+                subscription={liveSub}
+              />
+            </>
+          }
+          busy={statusBusy}
+          confirmDisabled={!detailReady && !detail.error}
+          onCancel={() => setConfirmAction(null)}
+          onConfirm={deleteUser}
+          confirmLabel="Delete account"
+          busyLabel="Deleting…"
+        />
+      )}
+    </div>
+  );
+}
+
+// What happens to the user's store subscription. Never silent: while the
+// check loads, Delete waits; if it failed, the dialog says so (D5).
+function DeleteSubscriptionNote({
+  loading,
+  failed,
+  onRetry,
+  subscription,
+}: {
+  loading: boolean;
+  failed: boolean;
+  onRetry: () => void;
+  subscription: AdminUserSubscription | null | undefined;
+}) {
+  if (loading) {
+    return <p className="mt-3 text-stone-400">Checking for a store subscription…</p>;
+  }
+  if (failed) {
+    return (
+      <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#F2D9A6] bg-[#FFF8EB] p-2.5 text-[#8A5A12]">
+        <AlertTriangle className="size-4 shrink-0 mt-px" />
+        <p>
+          Couldn&apos;t check whether this user has a renewing subscription. If they do, the store keeps charging
+          after the delete.{" "}
+          <button type="button" onClick={onRetry} className="font-semibold underline cursor-pointer">
+            Retry
+          </button>
+        </p>
+      </div>
+    );
+  }
+  if (!subscription) return null;
+
+  const store = STORE_LABEL[subscription.store];
+  if (!subscription.autoRenew) {
+    return (
+      <p className="mt-3">
+        Their {subscription.plan} subscription ({store}) is cancelled and ends on{" "}
+        {formatDate(subscription.currentPeriodEnd)}.
+      </p>
+    );
+  }
+  return (
+    <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#F7D2C7] bg-[#FFF5F2] p-2.5 text-[#A3362A]">
+      <AlertTriangle className="size-4 shrink-0 mt-px" />
+      <p>
+        This user has a <strong>renewing {subscription.plan} subscription</strong> on {store}
+        {subscription.renewsAt ? ` (renews ${formatDate(subscription.renewsAt)})` : ""}. Deleting the account does{" "}
+        <strong>not</strong> cancel it: the store keeps charging until the user cancels it in {store}.
+      </p>
     </div>
   );
 }

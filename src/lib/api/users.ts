@@ -1,4 +1,12 @@
-import type { AdminUserList, AdminUserRow, AdminUsersQuery, AdminUserStatus, AdminUserStatusResult } from "@/types/api";
+import type {
+  AdminUserDeleteResult,
+  AdminUserDetail,
+  AdminUserList,
+  AdminUserRow,
+  AdminUsersQuery,
+  AdminUserStatus,
+  AdminUserStatusResult,
+} from "@/types/api";
 import { apiRequest } from "./client";
 
 // People → Users (/admin/users). App users only; admins are a separate model.
@@ -21,6 +29,20 @@ export const usersApi = {
       users: data,
       meta: meta ?? { page: query.page ?? 1, limit: data.length, total: data.length, totalPage: 1 },
     };
+  },
+
+  // The row + the live production subscription (for the delete warning, D5).
+  async get(id: string, signal?: AbortSignal): Promise<AdminUserDetail> {
+    return (await apiRequest<AdminUserDetail>(`/admin/users/${encodeURIComponent(id)}`, { signal })).data;
+  },
+
+  // M7. Hard delete: account, sessions, favourites, practice history (can't
+  // be undone; payment records stay without the user). The store
+  // subscription is NOT cancelled; the result says if one was live. Audited.
+  async remove(id: string): Promise<AdminUserDeleteResult> {
+    return (
+      await apiRequest<AdminUserDeleteResult>(`/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" })
+    ).data;
   },
 
   // U2. Blocking revokes every session of the user at once (their app is
