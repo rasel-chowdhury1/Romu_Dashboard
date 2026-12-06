@@ -27,25 +27,58 @@ import { ApiError, errorMessage, toastApiError } from "@/lib/api/errors";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { pageItems } from "@/lib/page-items";
 import { cn } from "@/lib/utils";
-import type { AdminUserRow, AdminUsersSort, AdminUserStatus, AdminUserSubscription } from "@/types/api";
+import type {
+  AdminSubscriptionStatus,
+  AdminUserCounts,
+  AdminUserCurrentSubscription,
+  AdminUserDetail,
+  AdminUserDevice,
+  AdminUserFirstPayment,
+  AdminUserPlan,
+  AdminUserRow,
+  AdminUsersJoined,
+  AdminUsersSort,
+  AdminUserStatus,
+  AdminUserSubscription,
+} from "@/types/api";
 
-// Users (U1 list, U2 block/unblock, M7 delete). Subscription data (plan,
-// renewal, store, first charge), the status cards, the plan/joined filters
-// and Export CSV wait for M3/M6 (B4): they are hidden or shown as "—".
+// Users (U1 list, U2 block/unblock, M7 delete, M3 subscription status,
+// counts, filters and detail). Export CSV waits for M6.
 
 const STORE_LABEL: Record<AdminUserSubscription["store"], string> = { apple: "the App Store", google: "Google Play" };
+const STORE_NAME: Record<AdminUserSubscription["store"], string> = { apple: "App Store", google: "Google Play" };
+const PLAN_NAME: Record<AdminUserPlan, string> = { monthly: "Monthly", yearly: "Yearly", trial: "Free trial" };
 
-// ---- URL state: ?q=…&status=blocked&sort=name&page=2 ----
+// ---- URL state: ?q=…&card=on_trial&plan=monthly&joined=30d&sort=name&page=2 ----
 // Defaults are left out. Values are sanitized here because the API answers
-// 400 to an unknown status or sort, a search over 100 characters or a page
-// outside 1–10000.
+// 400 to an unknown value, a search over 100 characters or a page outside
+// 1–10000.
 
-type StatusFilter = "all" | AdminUserStatus;
+// The status cards. "expired" also covers users whose subscription cancels
+// at the end of its period (as in the design); the others are one status.
+type CardFilter = "all" | "subscribed" | "on_trial" | "expired" | "blocked";
+const CARD_VALUES: readonly CardFilter[] = ["subscribed", "on_trial", "expired", "blocked"];
+const CARD_STATUSES: Record<Exclude<CardFilter, "all">, AdminSubscriptionStatus[]> = {
+  subscribed: ["subscribed"],
+  on_trial: ["on_trial"],
+  expired: ["expired", "cancels"],
+  blocked: ["blocked"],
+};
 
-const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
-  { value: "all", label: "All statuses" },
-  { value: "active", label: "Active" },
-  { value: "blocked", label: "Blocked" },
+type PlanFilter = "all" | AdminUserPlan;
+const PLAN_OPTIONS: { value: PlanFilter; label: string }[] = [
+  { value: "all", label: "All plans" },
+  { value: "monthly", label: "Monthly" },
+  { value: "yearly", label: "Yearly" },
+  { value: "trial", label: "Free trial" },
+];
+
+type JoinedFilter = "any" | AdminUsersJoined;
+const JOINED_OPTIONS: { value: JoinedFilter; label: string }[] = [
+  { value: "any", label: "Any time" },
+  { value: "30d", label: "Last 30 days" },
+  { value: "90d", label: "Last 90 days" },
+  { value: "year", label: "This year" },
 ];
 
 const DEFAULT_SORT: AdminUsersSort = "-createdAt";
@@ -67,18 +100,26 @@ const SEARCH_DELAY_MS = 300;
 
 interface ListState {
   q: string;
-  status: StatusFilter;
+  card: CardFilter;
+  plan: PlanFilter;
+  joined: JoinedFilter;
   sort: AdminUsersSort;
   page: number;
 }
 
 function readState(params: URLSearchParams): ListState {
-  const rawStatus = params.get("status");
+  const rawCard = params.get("card");
+  const rawPlan = params.get("plan");
+  const rawJoined = params.get("joined");
   const rawSort = params.get("sort");
   const rawPage = Number(params.get("page"));
+  // Before M3 the page had ?status=active|blocked: blocked is now a card.
+  const legacyBlocked = params.get("status") === "blocked";
   return {
     q: (params.get("q") ?? "").trim().slice(0, SEARCH_MAX),
-    status: rawStatus === "active" || rawStatus === "blocked" ? rawStatus : "all",
+    card: CARD_VALUES.find((c) => c === rawCard) ?? (legacyBlocked ? "blocked" : "all"),
+    plan: PLAN_OPTIONS.find((o) => o.value === rawPlan && o.value !== "all")?.value ?? "all",
+    joined: JOINED_OPTIONS.find((o) => o.value === rawJoined && o.value !== "any")?.value ?? "any",
     sort: SORT_OPTIONS.find((o) => o.value === rawSort)?.value ?? DEFAULT_SORT,
     page: Number.isInteger(rawPage) && rawPage >= 1 ? Math.min(rawPage, PAGE_MAX) : 1,
   };
@@ -87,7 +128,9 @@ function readState(params: URLSearchParams): ListState {
 function toQueryString(s: ListState): string {
   const params = new URLSearchParams();
   if (s.q) params.set("q", s.q);
-  if (s.status !== "all") params.set("status", s.status);
+  if (s.card !== "all") params.set("card", s.card);
+  if (s.plan !== "all") params.set("plan", s.plan);
+  if (s.joined !== "any") params.set("joined", s.joined);
   if (s.sort !== DEFAULT_SORT) params.set("sort", s.sort);
   if (s.page > 1) params.set("page", String(s.page));
   return params.toString();
@@ -109,7 +152,40 @@ const formatDate = (iso: string | null) =>
 const formatDateTime = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
+const formatShortDate = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+
 const formatMinutes = (seconds: number) => `${Math.round(seconds / 60).toLocaleString("en-GB")} min`;
+
+// Payments are integer minor units: divide by the currency's own digits.
+const formatMoney = (minor: number, currency: string) => {
+  try {
+    const fmt = new Intl.NumberFormat("en-GB", { style: "currency", currency });
+    return fmt.format(minor / 10 ** (fmt.resolvedOptions().maximumFractionDigits ?? 2));
+  } catch {
+    return `${(minor / 100).toFixed(2)} ${currency}`;
+  }
+};
+
+const formatFirstPayment = (p: AdminUserFirstPayment) =>
+  `${formatMoney(p.grossCents, p.currency)} on ${formatDate(p.occurredAt)}`;
+
+const formatDevice = (d: AdminUserDevice) => {
+  const os = [d.platform === "ios" ? "iOS" : "Android", d.osVersion].filter(Boolean).join(" ");
+  return d.model ? `${d.model} · ${os}` : os;
+};
+
+const deviceTitle = (d: AdminUserDevice) =>
+  [d.appVersion && `App ${d.appVersion}`, d.lastSeenAt && `seen ${formatRelativeTime(d.lastSeenAt)}`]
+    .filter(Boolean)
+    .join(" · ") || undefined;
+
+// The Renews / Ends column and the modal's third cell.
+function renewalOf(sub: AdminUserCurrentSubscription): { label: string; date: string } {
+  if (sub.trial) return { label: "Trial ends", date: sub.trial.endsAt };
+  if (sub.renewsAt) return { label: "Renews", date: sub.renewsAt };
+  const end = sub.endsAt ?? sub.trialEndsAt ?? "";
+  return { label: sub.isLive ? "Ends" : "Ended", date: end };
+}
 
 const regionNames = (() => {
   try {
@@ -162,18 +238,107 @@ function UserAvatar({ user, size }: { user: AdminUserRow; size: "sm" | "lg" }) {
   );
 }
 
-function AccountStatusBadge({ status }: { status: AdminUserStatus }) {
-  return status === "blocked" ? (
-    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#FDECE7] text-[#D44333] border border-[#F7D2C7]">
-      <span className="size-1.5 rounded-full bg-[#D44333]" />
-      Blocked
-    </span>
-  ) : (
-    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#EBF5EE] text-[#2D7A58] border border-[#D0EAD9]">
-      <span className="size-1.5 rounded-full bg-[#2D7A58]" />
-      Active
+const BADGE_TONE: Record<AdminSubscriptionStatus, { pill: string; dot: string }> = {
+  subscribed: { pill: "bg-[#EBF5EE] text-[#2D7A58] border-[#D0EAD9]", dot: "bg-[#2D7A58]" },
+  on_trial: { pill: "bg-[#FDF6E3] text-[#A06C1C] border-[#F6E6BC]", dot: "bg-[#DEB065]" },
+  cancels: { pill: "bg-[#EFECE6] text-[#78716C] border-[#E3DDD3]", dot: "bg-[#8C857B]" },
+  expired: { pill: "bg-[#EFECE6] text-[#78716C] border-[#E3DDD3]", dot: "bg-[#8C857B]" },
+  blocked: { pill: "bg-[#FDECE7] text-[#D44333] border-[#F7D2C7]", dot: "bg-[#D44333]" },
+};
+
+// One status per user (M3); blocked wins over any subscription.
+function SubscriptionStatusBadge({ user }: { user: AdminUserRow }) {
+  const sub = user.currentSubscription;
+  let label: string;
+  let title: string | undefined;
+  switch (user.subscriptionStatus) {
+    case "subscribed":
+      label = "Subscribed";
+      if (sub?.status === "grace_period") title = "The last renewal failed; the store is retrying";
+      break;
+    case "on_trial":
+      label = sub?.trial ? `Trial day ${sub.trial.day} of ${sub.trial.days}` : "On trial";
+      break;
+    case "cancels":
+      label = sub?.endsAt ? `Cancels ${formatShortDate(sub.endsAt)}` : "Cancels";
+      title = "Auto-renew is off: premium until the end of the period";
+      break;
+    case "expired":
+      label = "Expired";
+      break;
+    case "blocked":
+      label = "Blocked";
+      break;
+  }
+  const tone = BADGE_TONE[user.subscriptionStatus];
+  return (
+    <span
+      title={title}
+      className={cn("inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border", tone.pill)}
+    >
+      <span className={cn("size-1.5 rounded-full", tone.dot)} />
+      {label}
     </span>
   );
+}
+
+// A status card above the list: shows a count and filters the list.
+function StatusCard({
+  label,
+  dot,
+  count,
+  loading,
+  selected,
+  title,
+  onClick,
+}: {
+  label: string;
+  dot?: string;
+  count: number | undefined;
+  loading: boolean;
+  selected: boolean;
+  title?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={selected}
+      title={title}
+      className={cn(
+        "bg-white rounded-2xl border p-4.5 text-left cursor-pointer transition-all shadow-2xs",
+        selected ? "border-stone-900 ring-1 ring-stone-900" : "border-[#EAE5DD] hover:border-stone-400"
+      )}
+    >
+      <div className="flex items-center gap-1.5">
+        {dot && <span className={cn("size-2 rounded-full", dot)} />}
+        <p className="text-xs font-semibold text-stone-700">{label}</p>
+      </div>
+      {loading ? (
+        <div className="h-7 w-14 rounded bg-stone-100 animate-pulse mt-1.5" />
+      ) : (
+        <p className="text-2xl font-bold tracking-tight text-stone-900 mt-1.5">
+          {count !== undefined ? count.toLocaleString("en-GB") : DASH}
+        </p>
+      )}
+    </button>
+  );
+}
+
+// A value in the modal that only the detail request has.
+function DetailValue({
+  loading,
+  failed,
+  children,
+}: {
+  loading: boolean;
+  failed: boolean;
+  children: React.ReactNode;
+}) {
+  if (loading) return <span className="inline-block h-3 w-20 rounded bg-stone-200/70 animate-pulse align-middle" />;
+  if (failed) return <span className="text-stone-400">{DASH}</span>;
+  return <>{children}</>;
 }
 
 // A pill button with a menu, as on the practice list.
@@ -243,7 +408,7 @@ function UsersListPage() {
   const searchParams = useSearchParams();
   const currentQuery = searchParams.toString();
   const state = useMemo(() => readState(new URLSearchParams(currentQuery)), [currentQuery]);
-  const { q, status, sort, page } = state;
+  const { q, card, plan, joined, sort, page } = state;
 
   const navigate = useCallback(
     (patch: Partial<ListState>, mode: "push" | "replace" = "push") => {
@@ -295,7 +460,7 @@ function UsersListPage() {
 
   const clearFilters = () => {
     if (searchTimer.current) clearTimeout(searchTimer.current);
-    navigate({ q: "", status: "all", page: 1 });
+    navigate({ q: "", card: "all", plan: "all", joined: "any", page: 1 });
   };
 
   // ---- Data ----
@@ -304,15 +469,24 @@ function UsersListPage() {
     async (signal) => ({
       key: queryKey,
       ...(await usersApi.list(
-        { searchTerm: q, status: status === "all" ? undefined : status, sort, page, limit: PAGE_SIZE },
+        {
+          searchTerm: q,
+          subscriptionStatus: card === "all" ? undefined : CARD_STATUSES[card],
+          plan: plan === "all" ? undefined : plan,
+          joined: joined === "any" ? undefined : joined,
+          sort,
+          page,
+          limit: PAGE_SIZE,
+        },
         signal
       )),
     }),
     [queryKey]
   );
-  // Header count: every account, whatever the filters.
-  const allUsers = useApiQuery((signal) => usersApi.list({ limit: 1 }, signal));
-  const totalAccounts = allUsers.data?.meta.total;
+  // Status cards and the header count: every user, whatever the filters.
+  const counts = useApiQuery((signal) => usersApi.counts(signal));
+  const countsData: AdminUserCounts | undefined = counts.data;
+  const totalAccounts = countsData?.total;
 
   const data = list.data;
   const current = data?.key === queryKey ? data : undefined;
@@ -343,6 +517,12 @@ function UsersListPage() {
   );
   const detailReady = !detail.isLoading && !detail.error && !!selectedId && detail.data?.id === selectedId;
   const liveSub = detailReady ? detail.data!.subscription : undefined;
+  // The modal shows the detail once it's in, else the clicked row (so the
+  // row's subscription fields appear at once).
+  const fullDetail: AdminUserDetail | undefined = detailReady ? detail.data! : undefined;
+  const shown: AdminUserRow | null = fullDetail ?? selected;
+  const detailLoading = !!selectedId && !detailReady && !detail.error;
+  const detailFailed = !!selectedId && !detailReady && !!detail.error;
 
   const closeModal = useCallback(() => {
     if (statusBusy) return;
@@ -373,15 +553,18 @@ function UsersListPage() {
       list.setData((d) => (d ? { ...d, users: d.users.map(merge) } : d));
       setConfirmAction(null);
       toast.success(`${result.status === "blocked" ? "Blocked" : "Unblocked"} ${user.email}`);
-      // The row no longer matches the status filter: reload the page.
-      if (status !== "all") list.refetch();
+      // The subscription status is worked out on the server (blocked wins),
+      // so the row, the cards and the modal reload.
+      list.refetch();
+      counts.refetch();
+      detail.refetch();
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         toast.error("This user no longer exists");
         setConfirmAction(null);
         setSelected(null);
         list.refetch();
-        allUsers.refetch();
+        counts.refetch();
       } else {
         toastApiError(err);
       }
@@ -401,14 +584,14 @@ function UsersListPage() {
       setConfirmAction(null);
       setSelected(null);
       list.refetch();
-      allUsers.refetch();
+      counts.refetch();
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         toast.error("This user was already deleted");
         setConfirmAction(null);
         setSelected(null);
         list.refetch();
-        allUsers.refetch();
+        counts.refetch();
       } else {
         toastApiError(err);
       }
@@ -419,32 +602,102 @@ function UsersListPage() {
 
   const showSkeleton = !data && !list.error;
   const isRefreshing = list.isLoading && !!data;
-  const hasFilters = !!q || status !== "all";
+  const hasFilters = !!q || card !== "all" || plan !== "all" || joined !== "any";
   const from = meta && meta.total > 0 ? (meta.page - 1) * meta.limit + 1 : 0;
   const to = meta ? from + rows.length - (rows.length > 0 ? 1 : 0) : 0;
-  const statusLabel = STATUS_OPTIONS.find((o) => o.value === status)?.label ?? "All statuses";
+  const planLabel = PLAN_OPTIONS.find((o) => o.value === plan)?.label ?? "All plans";
+  const joinedLabel = JOINED_OPTIONS.find((o) => o.value === joined)?.label ?? "Any time";
+  const countsLoading = !countsData && !counts.error;
   const sortLabel = SORT_OPTIONS.find((o) => o.value === sort)?.label ?? "Newest joined";
   const displayName = (u: AdminUserRow) => u.name || DASH;
 
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-6">
-      {/* 1. Page Header (Export CSV hidden until M6, B4) */}
+      {/* 1. Page Header (Export CSV waits for M6) */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <span className="text-xs font-semibold tracking-wider text-stone-400">People / Users</span>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-stone-900 mt-0.5">Users</h1>
           <p className="text-sm text-stone-500 mt-1">
             {totalAccounts !== undefined ? (
-              `${totalAccounts.toLocaleString("en-GB")} ${totalAccounts === 1 ? "account" : "accounts"}`
-            ) : (
-              <span className="inline-block h-4 w-20 rounded bg-stone-200/70 animate-pulse align-middle" />
-            )}
-            <span className="mx-1">·</span> read-only, subscriptions are managed by Apple and Google
+              <>
+                {`${totalAccounts.toLocaleString("en-GB")} ${totalAccounts === 1 ? "account" : "accounts"}`}
+                <span className="mx-1">·</span>
+              </>
+            ) : countsLoading ? (
+              <>
+                <span className="inline-block h-4 w-20 rounded bg-stone-200/70 animate-pulse align-middle" />
+                <span className="mx-1">·</span>
+              </>
+            ) : null}
+            read-only, subscriptions are managed by Apple and Google
           </p>
         </div>
       </div>
 
-      {/* 2. Filter Bar (status cards, plan and joined filters hidden until M3, B4) */}
+      {/* 2. Status cards (M3): counts over all users; a click filters the list */}
+      <div className="space-y-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3.5">
+          <StatusCard
+            label="All users"
+            count={countsData?.total}
+            loading={countsLoading}
+            selected={card === "all"}
+            onClick={() => card !== "all" && navigate({ card: "all", page: 1 })}
+          />
+          <StatusCard
+            label="Subscribed"
+            dot="bg-[#2D7A58]"
+            count={countsData?.subscribed}
+            loading={countsLoading}
+            selected={card === "subscribed"}
+            onClick={() => card !== "subscribed" && navigate({ card: "subscribed", page: 1 })}
+          />
+          <StatusCard
+            label="On trial"
+            dot="bg-[#DEB065]"
+            count={countsData?.on_trial}
+            loading={countsLoading}
+            selected={card === "on_trial"}
+            onClick={() => card !== "on_trial" && navigate({ card: "on_trial", page: 1 })}
+          />
+          <StatusCard
+            label="Expired"
+            dot="bg-[#8C857B]"
+            count={countsData ? countsData.expired + countsData.cancels : undefined}
+            loading={countsLoading}
+            selected={card === "expired"}
+            title={
+              countsData && countsData.cancels > 0
+                ? `Includes ${countsData.cancels.toLocaleString("en-GB")} that ${countsData.cancels === 1 ? "cancels" : "cancel"} at the end of the period`
+                : "Includes subscriptions that cancel at the end of the period"
+            }
+            onClick={() => card !== "expired" && navigate({ card: "expired", page: 1 })}
+          />
+          <StatusCard
+            label="Blocked"
+            dot="bg-[#D44333]"
+            count={countsData?.blocked}
+            loading={countsLoading}
+            selected={card === "blocked"}
+            onClick={() => card !== "blocked" && navigate({ card: "blocked", page: 1 })}
+          />
+        </div>
+        {!!counts.error && !countsData && (
+          <p className="text-xs text-stone-500">
+            Couldn&apos;t load the counts: {errorMessage(counts.error)}{" "}
+            <button
+              type="button"
+              onClick={counts.refetch}
+              className="font-semibold text-[#D4704B] hover:underline cursor-pointer"
+            >
+              Retry
+            </button>
+          </p>
+        )}
+      </div>
+
+      {/* 3. Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative w-72">
@@ -460,10 +713,18 @@ function UsersListPage() {
           </div>
 
           <FilterDropdown
-            label={statusLabel}
-            value={status}
-            options={STATUS_OPTIONS}
-            onSelect={(value) => navigate({ status: value, page: 1 })}
+            label={planLabel}
+            value={plan}
+            options={PLAN_OPTIONS}
+            onSelect={(value) => navigate({ plan: value, page: 1 })}
+            widthClass="w-40"
+          />
+
+          <FilterDropdown
+            label={`Joined: ${joinedLabel.toLowerCase()}`}
+            value={joined}
+            options={JOINED_OPTIONS}
+            onSelect={(value) => navigate({ joined: value, page: 1 })}
             widthClass="w-40"
           />
 
@@ -554,16 +815,33 @@ function UsersListPage() {
                       </div>
                     </td>
 
-                    {/* Plan: Phase 4 (B4) */}
-                    <td className="py-3.5 px-4 whitespace-nowrap text-stone-400 text-xs font-medium">{DASH}</td>
-
-                    {/* Account status */}
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <AccountStatusBadge status={user.status} />
+                    <td className="py-3.5 px-4 whitespace-nowrap text-xs font-medium">
+                      {user.plan ? (
+                        <span className="text-stone-600">{PLAN_NAME[user.plan]}</span>
+                      ) : (
+                        <span className="text-stone-400">No plan</span>
+                      )}
                     </td>
 
-                    {/* Renews / Ends: Phase 4 (B4) */}
-                    <td className="py-3.5 px-4 whitespace-nowrap text-stone-400 text-xs">{DASH}</td>
+                    {/* Subscription status (M3); blocked wins */}
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <SubscriptionStatusBadge user={user} />
+                    </td>
+
+                    <td className="py-3.5 px-4 whitespace-nowrap text-xs">
+                      {user.currentSubscription ? (
+                        (() => {
+                          const r = renewalOf(user.currentSubscription);
+                          return (
+                            <span className="text-stone-600">
+                              {r.label} {formatDate(r.date || null)}
+                            </span>
+                          );
+                        })()
+                      ) : (
+                        <span className="text-stone-400">No subscription</span>
+                      )}
+                    </td>
 
                     <td className="py-3.5 px-4 whitespace-nowrap text-stone-800 text-xs font-semibold">
                       {user.stats.totalSessions.toLocaleString("en-GB")}
@@ -678,7 +956,7 @@ function UsersListPage() {
       </div>
 
       {/* 4. User Detail Modal */}
-      {selected && (
+      {selected && shown && (
         <div
           className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs flex items-center justify-center p-4"
           onClick={(e) => {
@@ -698,8 +976,21 @@ function UsersListPage() {
                 <div className="min-w-0">
                   <h2 className="text-xl font-bold text-stone-900 leading-tight truncate">{displayName(selected)}</h2>
                   <p className="text-xs text-stone-500 mt-0.5 truncate">{selected.email}</p>
-                  <div className="flex items-center gap-2 mt-2">
-                    <AccountStatusBadge status={selected.status} />
+                  <div className="flex flex-wrap items-center gap-2 mt-2">
+                    <SubscriptionStatusBadge user={shown} />
+                    {shown.plan && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-[#EFECE6] text-[#78716C]">
+                        {PLAN_NAME[shown.plan]}
+                      </span>
+                    )}
+                    {fullDetail?.hasSandboxSubscription && (
+                      <span
+                        title="Has a sandbox (test) purchase. Sandbox purchases aren't counted anywhere."
+                        className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-[#EEF1F7] text-[#4B5B7A] border border-[#DCE2EE]"
+                      >
+                        Sandbox
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -715,18 +1006,28 @@ function UsersListPage() {
               </button>
             </div>
 
-            {/* Section 1: SUBSCRIPTION (Phase 4, B4) */}
+            {/* Section 1: SUBSCRIPTION (M3, production only, D2) */}
             <div className="space-y-2">
               <span className="text-[11px] font-bold tracking-wider text-stone-400 uppercase">SUBSCRIPTION</span>
               <div className="bg-[#FAF7F2] border border-[#EAE5DD] rounded-2xl p-4.5 space-y-3.5">
-                <div className="grid grid-cols-2 gap-4 text-xs">
-                  {["Plan", "Store", "Renews / ends", "First charge"].map((label) => (
-                    <div key={label}>
-                      <span className="text-stone-400 block">{label}</span>
-                      <span className="font-semibold text-stone-400 mt-0.5 block">{DASH}</span>
-                    </div>
-                  ))}
-                </div>
+                <SubscriptionGrid
+                  user={shown}
+                  firstPayment={fullDetail?.firstPayment}
+                  detailLoading={detailLoading}
+                  detailFailed={detailFailed}
+                />
+
+                {detailFailed && (
+                  <div className="flex items-start gap-2 rounded-xl border border-[#F2D9A6] bg-[#FFF8EB] p-2.5 text-xs text-[#8A5A12]">
+                    <AlertTriangle className="size-4 shrink-0 mt-px" />
+                    <p>
+                      Couldn&apos;t load all details: {errorMessage(detail.error)}{" "}
+                      <button type="button" onClick={detail.refetch} className="font-semibold underline cursor-pointer">
+                        Retry
+                      </button>
+                    </p>
+                  </div>
+                )}
 
                 <div className="flex items-center gap-2 bg-[#F6F3EE] p-2.5 rounded-xl border border-stone-200/50 text-xs text-stone-600">
                   <Info className="size-4 shrink-0 text-stone-400" />
@@ -740,10 +1041,17 @@ function UsersListPage() {
               <span className="text-[11px] font-bold tracking-wider text-stone-400 uppercase">ACTIVITY</span>
               <div className="grid grid-cols-4 gap-2.5">
                 {[
-                  { value: selected.stats.totalSessions.toLocaleString("en-GB"), label: "Sessions" },
-                  { value: formatMinutes(selected.stats.totalSeconds), label: "Total time" },
-                  { value: selected.stats.currentStreak.toLocaleString("en-GB"), label: "Day streak" },
-                  { value: DASH, label: "Favourites" },
+                  { value: shown.stats.totalSessions.toLocaleString("en-GB"), label: "Sessions" },
+                  { value: formatMinutes(shown.stats.totalSeconds), label: "Total time" },
+                  { value: shown.stats.currentStreak.toLocaleString("en-GB"), label: "Day streak" },
+                  {
+                    value: (
+                      <DetailValue loading={detailLoading} failed={detailFailed}>
+                        {fullDetail?.favouritesCount.toLocaleString("en-GB")}
+                      </DetailValue>
+                    ),
+                    label: "Favourites",
+                  },
                 ].map((box) => (
                   <div key={box.label} className="bg-[#FAF8F5] border border-[#EAE5DD] rounded-xl p-3 text-center">
                     <p className="text-lg font-bold text-stone-900">{box.value}</p>
@@ -764,6 +1072,17 @@ function UsersListPage() {
                     title={selected.lastActiveAt ? formatDateTime(selected.lastActiveAt) : undefined}
                   >
                     {selected.lastActiveAt ? formatRelativeTime(selected.lastActiveAt) : "Never"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Device</span>
+                  <span
+                    className="font-medium text-stone-800"
+                    title={fullDetail?.lastDevice ? deviceTitle(fullDetail.lastDevice) : undefined}
+                  >
+                    <DetailValue loading={detailLoading} failed={detailFailed}>
+                      {fullDetail?.lastDevice ? formatDevice(fullDetail.lastDevice) : "No device yet"}
+                    </DetailValue>
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
@@ -916,6 +1235,55 @@ function UsersListPage() {
           confirmLabel="Delete account"
           busyLabel="Deleting…"
         />
+      )}
+    </div>
+  );
+}
+
+// Modal: Plan, Store, Renews/ends (from the row) and First charge (detail).
+function SubscriptionGrid({
+  user,
+  firstPayment,
+  detailLoading,
+  detailFailed,
+}: {
+  user: AdminUserRow;
+  firstPayment: AdminUserFirstPayment | null | undefined;
+  detailLoading: boolean;
+  detailFailed: boolean;
+}) {
+  const sub = user.currentSubscription;
+  const renewal = sub ? renewalOf(sub) : null;
+  const planText = !sub ? "No subscription" : sub.trial ? `Free trial → ${PLAN_NAME[sub.plan]}` : PLAN_NAME[sub.plan];
+  const cell = (label: string, value: React.ReactNode, muted = false, extra?: React.ReactNode) => (
+    <div>
+      <span className="text-stone-400 block">{label}</span>
+      <span className={cn("font-semibold mt-0.5 block", muted ? "text-stone-400" : "text-stone-900")}>{value}</span>
+      {extra}
+    </div>
+  );
+  return (
+    <div className="grid grid-cols-2 gap-4 text-xs">
+      {cell("Plan", planText, !sub)}
+      {cell("Store", sub ? STORE_NAME[sub.store] : DASH, !sub)}
+      {renewal
+        ? cell(
+            renewal.label,
+            formatDate(renewal.date || null),
+            false,
+            sub?.trial && (
+              <span className="text-stone-400 block mt-0.5">
+                Day {sub.trial.day} of {sub.trial.days}
+              </span>
+            )
+          )
+        : cell("Renews / ends", DASH, true)}
+      {cell(
+        "First charge",
+        <DetailValue loading={detailLoading} failed={detailFailed}>
+          {firstPayment ? formatFirstPayment(firstPayment) : "No charge yet"}
+        </DetailValue>,
+        !detailLoading && !detailFailed && !firstPayment
       )}
     </div>
   );

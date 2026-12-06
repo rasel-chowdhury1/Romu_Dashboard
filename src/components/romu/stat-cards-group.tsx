@@ -89,7 +89,7 @@ function UsersCard({ users, error, onRetry }: UsersCardProps) {
     );
   }
 
-  const { total, newLast30Days, newPrevious30Days, changePct, daily } = users;
+  const { total, newLast30Days, newPrevious30Days, changePct, daily, subscriptions } = users;
   const comparison = `${plural(newLast30Days, "new user", "new users")} vs ${newPrevious30Days.toLocaleString()} in the previous 30 days`;
 
   let chip: React.ReactNode = null;
@@ -129,9 +129,18 @@ function UsersCard({ users, error, onRetry }: UsersCardProps) {
         </div>
       </div>
 
-      {/* M3: "N on free trial · N subscribed" goes here (hidden until then). */}
-      <div className="pt-3 border-t border-[#F3EFE9] text-xs text-stone-500">
-        <span className="font-medium text-stone-700">{newLast30Days.toLocaleString()}</span> new in the last 30 days
+      {/* M3: production only (D2); blocked users are in neither number. */}
+      <div
+        className="pt-3 border-t border-[#F3EFE9] text-xs text-stone-500"
+        title={
+          subscriptions.cancels > 0
+            ? `Plus ${plural(subscriptions.cancels, "subscriber who cancels", "subscribers who cancel")} at the end of their period`
+            : undefined
+        }
+      >
+        <span className="font-medium text-stone-700">{subscriptions.onTrial.toLocaleString()}</span> on free trial
+        {" · "}
+        <span className="font-medium text-stone-700">{subscriptions.subscribed.toLocaleString()}</span> subscribed
       </div>
     </div>
   );

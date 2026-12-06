@@ -1,4 +1,5 @@
 import type {
+  AdminUserCounts,
   AdminUserDeleteResult,
   AdminUserDetail,
   AdminUserList,
@@ -11,14 +12,17 @@ import { apiRequest } from "./client";
 
 // People → Users (/admin/users). App users only; admins are a separate model.
 export const usersApi = {
-  // U1. The query is strict on the server: an unknown parameter, a status
-  // other than active/blocked, an unknown sort, a search over 100 characters
-  // or a limit outside 1–100 is a 400, so callers pass sanitized values.
+  // U1 + M3 filters. The query is strict on the server: an unknown parameter
+  // or value, a repeated subscription status, a search over 100 characters or
+  // a limit outside 1–100 is a 400, so callers pass sanitized values.
   async list(query: AdminUsersQuery, signal?: AbortSignal): Promise<AdminUserList> {
     const params = new URLSearchParams();
     const search = query.searchTerm?.trim();
     if (search) params.set("searchTerm", search);
     if (query.status) params.set("status", query.status);
+    if (query.subscriptionStatus?.length) params.set("subscriptionStatus", query.subscriptionStatus.join(","));
+    if (query.plan) params.set("plan", query.plan);
+    if (query.joined) params.set("joined", query.joined);
     if (query.sort) params.set("sort", query.sort);
     if (query.page && query.page > 1) params.set("page", String(query.page));
     if (query.limit) params.set("limit", String(query.limit));
@@ -31,7 +35,13 @@ export const usersApi = {
     };
   },
 
-  // The row + the live production subscription (for the delete warning, D5).
+  // M3. Users per subscription status over all users (filters don't apply).
+  async counts(signal?: AbortSignal): Promise<AdminUserCounts> {
+    return (await apiRequest<AdminUserCounts>("/admin/users/counts", { signal })).data;
+  },
+
+  // The row + detail fields (first charge, favourites, device, sandbox flag)
+  // + the live production subscription (for the delete warning, D5).
   async get(id: string, signal?: AbortSignal): Promise<AdminUserDetail> {
     return (await apiRequest<AdminUserDetail>(`/admin/users/${encodeURIComponent(id)}`, { signal })).data;
   },

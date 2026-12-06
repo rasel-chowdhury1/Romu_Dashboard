@@ -283,7 +283,39 @@ export type AdminUserStatus = "active" | "blocked";
 export type AdminUsersSortField = "createdAt" | "lastActiveAt" | "name" | "email";
 export type AdminUsersSort = AdminUsersSortField | `-${AdminUsersSortField}`;
 
-// U1 row: a fixed allow-list on the server. No subscription data yet (B4).
+// M3 (API.md B3 "Current subscription and status"): production only (D2).
+// Exactly one status per user, first match wins: blocked > on_trial >
+// subscribed (active/grace) > cancels > expired.
+export type AdminSubscriptionStatus = "subscribed" | "on_trial" | "cancels" | "expired" | "blocked";
+// "trial" while the current subscription is a live trial.
+export type AdminUserPlan = "monthly" | "yearly" | "trial";
+// Whole UTC days, as on the Overview (D1).
+export type AdminUsersJoined = "30d" | "90d" | "year";
+
+export type StoreSubscriptionStatus = "trial" | "active" | "cancelled" | "grace_period" | "expired" | "refunded";
+
+// The row's current subscription: the live one ending last, else the latest
+// ended one. renewsAt while live and auto-renewing, otherwise endsAt.
+export interface AdminUserCurrentSubscription {
+  plan: "monthly" | "yearly";
+  store: "apple" | "google";
+  status: StoreSubscriptionStatus; // raw store status
+  isLive: boolean;
+  autoRenew: boolean;
+  renewsAt: string | null;
+  endsAt: string | null;
+  trialEndsAt: string | null;
+  trial: { day: number; days: number; endsAt: string } | null; // live trial only, user's timezone
+}
+
+export interface AdminUserCurrentSubscriptionDetail extends AdminUserCurrentSubscription {
+  productId: string | null;
+  startedAt: string;
+  cancelledAt: string | null;
+  manageUrl: string;
+}
+
+// U1 row (+ M3 subscription fields): a fixed allow-list on the server.
 export interface AdminUserRow {
   id: string;
   name: string; // "" when not set
@@ -305,11 +337,17 @@ export interface AdminUserRow {
     totalSessions: number;
     totalSeconds: number;
   };
+  subscriptionStatus: AdminSubscriptionStatus;
+  plan: AdminUserPlan | null;
+  currentSubscription: AdminUserCurrentSubscription | null;
 }
 
 export interface AdminUsersQuery {
   searchTerm?: string;
   status?: AdminUserStatus;
+  subscriptionStatus?: AdminSubscriptionStatus[]; // 1–5, no duplicates
+  plan?: AdminUserPlan;
+  joined?: AdminUsersJoined;
   sort?: AdminUsersSort;
   page?: number;
   limit?: number;
@@ -340,10 +378,42 @@ export interface AdminUserSubscription {
   manageUrl: string;
 }
 
-// GET /admin/users/:id. M3 adds subscription history, first payment,
-// favourites and device.
+// GET /admin/users/counts: every user, list filters ignored; total = the sum.
+export interface AdminUserCounts {
+  total: number;
+  subscribed: number;
+  on_trial: number;
+  cancels: number;
+  expired: number;
+  blocked: number;
+}
+
+// Earliest production charge (new/renewal, refunds excluded), integer minor units.
+export interface AdminUserFirstPayment {
+  occurredAt: string;
+  grossCents: number;
+  currency: string;
+  store: "apple" | "google";
+  plan: "monthly" | "yearly";
+}
+
+export interface AdminUserDevice {
+  platform: "ios" | "android";
+  model: string | null;
+  osVersion: string | null;
+  appVersion: string | null;
+  lastSeenAt: string | null;
+}
+
+// GET /admin/users/:id: the row plus detail fields. `subscription` is the
+// live production one, for the delete warning (D5).
 export interface AdminUserDetail extends AdminUserRow {
+  currentSubscription: AdminUserCurrentSubscriptionDetail | null;
   subscription: AdminUserSubscription | null;
+  firstPayment: AdminUserFirstPayment | null;
+  favouritesCount: number;
+  lastDevice: AdminUserDevice | null;
+  hasSandboxSubscription: boolean; // the D2 "Sandbox" badge
 }
 
 // M7 (DELETE /admin/users/:id): the store subscription is not cancelled.
@@ -366,9 +436,11 @@ export interface AdminOverviewUsers {
   newPrevious30Days: number;
   changePct: number | null; // null when newPrevious30Days is 0
   daily: AdminOverviewDay[]; // 30 entries, oldest first, the last is today
+  // M3: counted users per Users-page status (blocked users are in none).
+  subscriptions: { onTrial: number; subscribed: number; cancels: number };
 }
 
-// Trial/subscribed (M3) and earnings (M5) blocks come later.
+// The earnings block (M5) comes later.
 export interface AdminOverview {
   users: AdminOverviewUsers;
   generatedAt: string;
