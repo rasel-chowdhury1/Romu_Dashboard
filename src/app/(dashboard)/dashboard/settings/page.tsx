@@ -14,6 +14,7 @@ import { settingsApi } from "@/lib/api/settings";
 import { toastApiError } from "@/lib/api/errors";
 import { formatLastSignIn } from "@/lib/format-date";
 import { SubscriptionPlansCard } from "@/components/romu/subscription-plans-card";
+import { LegalDocumentsCard } from "@/components/romu/legal-documents-card";
 import type { UpdateProfileInput } from "@/types/api";
 
 export default function SettingsPage() {
@@ -166,7 +167,7 @@ export default function SettingsPage() {
           Settings
         </h1>
         <p className="text-sm text-stone-500 mt-1">
-          Your admin account and the app&apos;s subscription plans.
+          Your admin account, the app&apos;s subscription plans and its legal documents.
         </p>
       </div>
 
@@ -383,6 +384,9 @@ export default function SettingsPage() {
         {/* ================= Right Column: Subscription Plans (5 cols, read-only, B3) ================= */}
         <SubscriptionPlansCard />
       </div>
+
+      {/* Terms & Privacy (B9): Markdown, EN/LT, owner publishes */}
+      <LegalDocumentsCard />
 
       {/* 3. Bottom Row: Signed In & Sign out Card */}
       <div className="bg-white rounded-2xl border border-[#EAE5DD] p-4.5 flex items-center justify-between shadow-2xs">

@@ -537,7 +537,7 @@ export interface AdminOverview {
 
 // M2 (GET /admin/audit-logs): every admin write, newest first, with names
 // resolved on the server and a ready-made activity text. Never a user email.
-export type AuditEntityType = "practice" | "category" | "user" | "export";
+export type AuditEntityType = "practice" | "category" | "user" | "export" | "legal";
 
 export interface AuditLogActor {
   id: string | null; // null = "System"
@@ -594,4 +594,17 @@ export interface SubscriptionPlans {
   trialDays: number; // applies to both plans
   editable: false;
   plans: SubscriptionPlan[];
+}
+
+// B9 (GET/PUT /admin/legal/:type): Terms / Privacy as Markdown, one document per
+// language, no fallback in the editor. PUT is owner only and publishes at once.
+export type LegalType = "terms" | "privacy";
+export type LegalLanguage = "en" | "lt";
+
+export interface LegalDoc {
+  type: LegalType;
+  language: LegalLanguage;
+  content: string | null; // null = not written yet in this language
+  updatedAt: string | null; // "Last updated" shown to users
+  publicUrl: string | null; // store listing URL; null when the server has no SERVER_URL
 }
