@@ -6,7 +6,7 @@ import type { NextConfig } from "next";
 const BACKEND_URL = (process.env.BACKEND_URL || "http://localhost:5000").replace(/\/+$/, "");
 
 // `next dev` only: other host names the dashboard is opened from (e.g. the LAN
-// IP in password-reset links, STUDIO_URL=http://10.10.28.45:3000). Next 16
+// IP in password-reset links, STUDIO_URL=http://<LAN IP>:3000). Next 16
 // blocks its dev resources for unlisted hosts, which leaves pages
 // non-interactive. Comma-separated hosts, no scheme or port.
 const ALLOWED_DEV_ORIGINS = (process.env.ALLOWED_DEV_ORIGINS || "")
